@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum OverlayAction { case copy, save, cancel }
+enum OverlayAction { case copy, save, pin, text, claude, search, share, record, cancel }
 
 /// Liegt über dem eingefrorenen Bildschirm: Auswahl aufziehen, anpassen und darauf zeichnen.
 final class OverlayView: NSView, NSTextViewDelegate {
@@ -23,8 +23,14 @@ final class OverlayView: NSView, NSTextViewDelegate {
         ("Weiß", .init(srgbRed: 1, green: 1, blue: 1, alpha: 1)),
     ]
 
+    static let colorKey = "drawColor"
+    static let widthKey = "drawWidth"
+
     let image: CGImage
     let scale: CGFloat
+    let windows: [CGRect]
+    /// Wird gleich nach der Auswahl ausgeführt, ohne die Leisten zu zeigen.
+    var instantAction: OverlayAction?
     var onAction: (OverlayAction) -> Void = { _ in }
     var onSelectionStarted: () -> Void = {}
 
@@ -33,8 +39,10 @@ final class OverlayView: NSView, NSTextViewDelegate {
     private var redoStack: [Annotation] = []
     private var current: Annotation?
     private var tool: Tool?
-    private var color = palette[0].1
-    private var lineWidth: CGFloat = 4
+    private var color: NSColor
+    private var lineWidth: CGFloat { didSet { UserDefaults.standard.set(Double(lineWidth), forKey: Self.widthKey) } }
+    private var cursor: CGPoint?
+    private var hoveredWindow: CGRect?
     private var drag = Drag.none
     private var textEditor: NSTextView?
 
@@ -44,12 +52,17 @@ final class OverlayView: NSView, NSTextViewDelegate {
     private var actionsBar: Toolbar!
     private var paletteBar: Toolbar!
 
-    init(frame: CGRect, image: CGImage) {
+    init(frame: CGRect, image: CGImage, windows: [CGRect] = []) {
         self.image = image
+        self.windows = windows
+        let saved = UserDefaults.standard.string(forKey: Self.colorKey)
+        color = (Self.palette.first { $0.0 == saved } ?? Self.palette[0]).1
+        let width = UserDefaults.standard.double(forKey: Self.widthKey)
+        lineWidth = width > 0 ? min(max(width, 1), 20) : 4
         scale = CGFloat(image.width) / frame.width
         super.init(frame: frame)
         buildToolbars()
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
                                        owner: self))
     }
 
@@ -91,12 +104,19 @@ final class OverlayView: NSView, NSTextViewDelegate {
         actionsBar = Toolbar(buttons: [
             ToolbarButton(symbol: "doc.on.doc", title: "Kopieren (⌘C)") { [unowned self] in onAction(.copy) },
             ToolbarButton(symbol: "square.and.arrow.down", title: "Speichern (⌘S)") { [unowned self] in onAction(.save) },
+            ToolbarButton(symbol: "pin", title: "Anpinnen (⌘P)") { [unowned self] in onAction(.pin) },
+            ToolbarButton(symbol: "text.viewfinder", title: "Text erkennen und kopieren (⌘T)") { [unowned self] in onAction(.text) },
+            ToolbarButton(symbol: "sparkles", title: "An Claude senden (⌘E)") { [unowned self] in onAction(.claude) },
+            ToolbarButton(symbol: "magnifyingglass", title: "Bildersuche mit Google (⌘G)") { [unowned self] in onAction(.search) },
+            ToolbarButton(symbol: "square.and.arrow.up", title: "Teilen …") { [unowned self] in onAction(.share) },
+            ToolbarButton(symbol: "record.circle", title: "Video aufnehmen (⌘R)") { [unowned self] in onAction(.record) },
             ToolbarButton(symbol: "xmark", title: "Abbrechen (Esc)") { [unowned self] in onAction(.cancel) },
         ], vertical: false)
 
         paletteBar = Toolbar(buttons: Self.palette.map { name, color in
             ToolbarButton(image: ToolbarButton.swatch(color), title: name) { [unowned self] in
                 self.color = color
+                UserDefaults.standard.set(name, forKey: Self.colorKey)
                 colorButton.image = ToolbarButton.swatch(color)
                 textEditor?.textColor = color
                 textEditor?.insertionPointColor = color
@@ -117,7 +137,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
     }
 
     private func layoutToolbars() {
-        guard let selection, case .none = drag else {
+        guard let selection, instantAction == nil, case .none = drag else {
             [toolsBar, actionsBar, paletteBar].forEach { $0!.isHidden = true }
             return
         }
@@ -162,7 +182,17 @@ final class OverlayView: NSView, NSTextViewDelegate {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(white: 0, alpha: 0.45).setFill()
         guard let selection else {
-            bounds.fill()
+            let dim = NSBezierPath(rect: bounds)
+            if let hoveredWindow { dim.appendRect(hoveredWindow) }
+            dim.windingRule = .evenOdd
+            dim.fill()
+            if let hoveredWindow {
+                let border = NSBezierPath(rect: hoveredWindow.insetBy(dx: 1, dy: 1))
+                border.lineWidth = 2
+                NSColor.controlAccentColor.setStroke()
+                border.stroke()
+            }
+            drawLoupe()
             return
         }
         let dim = NSBezierPath(rect: bounds)
@@ -189,6 +219,88 @@ final class OverlayView: NSView, NSTextViewDelegate {
             square.fill()
         }
         drawSizeLabel(selection)
+        drawLoupe()
+    }
+
+    // MARK: Lupe
+
+    private static let loupeSize: CGFloat = 119
+
+    private var showsLoupe: Bool {
+        switch drag {
+        case .selecting, .resizing: true
+        case .none: selection == nil
+        default: false
+        }
+    }
+
+    private func loupeFrame(at point: CGPoint) -> CGRect {
+        let size = CGSize(width: Self.loupeSize, height: Self.loupeSize + 22), gap: CGFloat = 22
+        return CGRect(x: point.x + gap + size.width > bounds.maxX ? point.x - gap - size.width : point.x + gap,
+                      y: point.y + gap + size.height > bounds.maxY ? point.y - gap - size.height : point.y + gap,
+                      width: size.width, height: size.height)
+    }
+
+    /// Zeigt 17 × 17 Pixel um den Mauszeiger vergrößert, dazu Position und Farbwert.
+    private func drawLoupe() {
+        guard showsLoupe, let cursor, let context = NSGraphicsContext.current?.cgContext else { return }
+        let count = 17, frame = loupeFrame(at: cursor)
+        let x = min(Int(cursor.x * scale), image.width - 1), y = min(Int(cursor.y * scale), image.height - 1)
+        let area = CGRect(x: frame.minX, y: frame.minY, width: Self.loupeSize, height: Self.loupeSize)
+        let cell = Self.loupeSize / CGFloat(count)
+        context.saveGState()
+        defer { context.restoreGState() }
+        NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8).addClip()
+        NSColor(white: 0.12, alpha: 1).setFill()
+        frame.fill()
+        let wanted = CGRect(x: x - count / 2, y: y - count / 2, width: count, height: count)
+        let pixels = wanted.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        if let crop = image.cropping(to: pixels) {
+            context.interpolationQuality = .none
+            context.drawFlipped(crop, in: CGRect(x: area.minX + (pixels.minX - wanted.minX) * cell,
+                                                 y: area.minY + (pixels.minY - wanted.minY) * cell,
+                                                 width: pixels.width * cell, height: pixels.height * cell))
+        }
+        let center = NSBezierPath(rect: CGRect(x: area.minX + CGFloat(count / 2) * cell, y: area.minY + CGFloat(count / 2) * cell,
+                                               width: cell, height: cell))
+        NSColor.white.setStroke()
+        center.lineWidth = 3
+        center.stroke()
+        NSColor.black.setStroke()
+        center.lineWidth = 1
+        center.stroke()
+        let outline = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        NSColor(white: 0.12, alpha: 1).setStroke()
+        outline.lineWidth = 2
+        outline.stroke()
+        let label = "\(x), \(y)  \(hexColor(x: x, y: y))" as NSString
+        label.draw(at: CGPoint(x: frame.minX + 7, y: area.maxY + 4), withAttributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium), .foregroundColor: NSColor.white,
+        ])
+    }
+
+    func hexColor(x: Int, y: Int) -> String {
+        var rgba = [UInt8](repeating: 0, count: 4)
+        if let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) {
+            CGContext(data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return String(format: "#%02X%02X%02X", rgba[0], rgba[1], rgba[2])
+    }
+
+    /// Lupe und Fensterhervorhebung nachführen; neu gezeichnet wird nur, was sich geändert hat.
+    func trackCursor(_ point: CGPoint?) {
+        let inside = point.flatMap { bounds.contains($0) ? $0 : nil }
+        if showsLoupe {
+            [cursor, inside].compactMap { $0 }.forEach { setNeedsDisplay(loupeFrame(at: $0).insetBy(dx: -2, dy: -2)) }
+        }
+        cursor = inside
+        let window = selection == nil ? inside.flatMap { p in windows.first { $0.contains(p) } } : nil
+        if window != hoveredWindow {
+            hoveredWindow = window
+            needsDisplay = true
+        }
     }
 
     private func drawSizeLabel(_ selection: CGRect) {
@@ -241,6 +353,11 @@ final class OverlayView: NSView, NSTextViewDelegate {
             case .text:
                 if !wasEditing { beginText(at: point) }
                 return
+            case .step:
+                let number = annotations.filter { $0.tool == .step }.count + 1
+                annotations.append(Annotation(tool: .step, color: color, width: lineWidth, points: [point], text: "\(number)"))
+                redoStack = []
+                drag = .none
             case let tool?:
                 current = Annotation(tool: tool, color: color, width: lineWidth, points: [point])
                 drag = .drawing
@@ -255,6 +372,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
 
     override func mouseDragged(with event: NSEvent) {
         let point = location(event)
+        cursor = point
         switch drag {
         case .none:
             return
@@ -286,6 +404,11 @@ final class OverlayView: NSView, NSTextViewDelegate {
             // Ein bloßer Klick ist keine Auswahl; beim Anpassen gilt wieder die vorige Größe.
             if case .resizing(_, _, let original) = finished { selection = original } else { selection = nil }
         }
+        // Klick ohne Ziehen übernimmt das Fenster unter der Maus.
+        if case .selecting(let anchor) = finished, selection == nil {
+            selection = windows.first { $0.contains(anchor) }
+        }
+        hoveredWindow = nil
         if case .drawing = finished, let annotation = current {
             if annotation.points.count > 1 || annotation.tool == .pen || annotation.tool == .marker {
                 annotations.append(annotation)
@@ -294,8 +417,12 @@ final class OverlayView: NSView, NSTextViewDelegate {
             current = nil
         }
         refresh()
-        if case .selecting = finished, selection != nil, event.modifierFlags.contains(.option) {
-            onAction(.copy)
+        if case .selecting = finished, selection != nil {
+            if let instantAction {
+                onAction(instantAction)
+            } else if event.modifierFlags.contains(.option) {
+                onAction(.copy)
+            }
         }
     }
 
@@ -320,7 +447,11 @@ final class OverlayView: NSView, NSTextViewDelegate {
     }
 
     override func cursorUpdate(with event: NSEvent) { updateCursor(event) }
-    override func mouseMoved(with event: NSEvent) { updateCursor(event) }
+    override func mouseMoved(with event: NSEvent) {
+        trackCursor(convert(event.locationInWindow, from: nil))
+        updateCursor(event)
+    }
+    override func mouseExited(with event: NSEvent) { if case .none = drag { trackCursor(nil) } }
 
     private func updateCursor(_ event: NSEvent) {
         let raw = convert(event.locationInWindow, from: nil)
@@ -419,11 +550,17 @@ final class OverlayView: NSView, NSTextViewDelegate {
         switch key {
         case "c" where selection != nil: onAction(.copy)
         case "s" where selection != nil: onAction(.save)
+        case "p" where selection != nil: onAction(.pin)
+        case "t" where selection != nil: onAction(.text)
+        case "e" where selection != nil: onAction(.claude)
+        case "g" where selection != nil: onAction(.search)
+        case "r" where selection != nil: onAction(.record)
         case "x": onAction(.cancel)
         case "a":
             onSelectionStarted()
             selection = bounds
             refresh()
+            if let instantAction { onAction(instantAction) }
         case "z": flags.contains(.shift) ? redo() : undo()
         default: return false
         }
@@ -433,7 +570,10 @@ final class OverlayView: NSView, NSTextViewDelegate {
     override func keyDown(with event: NSEvent) {
         let step: (CGFloat, CGFloat)
         switch Int(event.keyCode) {
-        case kVK_Escape: return onAction(.cancel)
+        case kVK_Escape:
+            // Erst das Werkzeug weglegen, damit eine Zeichnung nicht versehentlich verloren geht.
+            if let tool { select(tool) } else { onAction(.cancel) }
+            return
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if selection != nil { onAction(.copy) }
             return

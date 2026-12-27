@@ -11,7 +11,7 @@ final class Toast {
         override func mouseDown(with event: NSEvent) { onClick?() }
     }
 
-    static func show(_ message: String, onClick: (() -> Void)? = nil) {
+    static func show(_ message: String, duration: TimeInterval = 2.5, onClick: (() -> Void)? = nil) {
         panel?.orderOut(nil)
         let label = NSTextField(labelWithString: message)
         label.font = .systemFont(ofSize: 13, weight: .medium)
@@ -26,7 +26,7 @@ final class Toast {
         label.setFrameOrigin(CGPoint(x: 14, y: (size.height - label.frame.height) / 2))
         view.addSubview(label)
 
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let screen = NSScreen.underMouse
         let area = screen?.visibleFrame ?? .zero
         let new = NSPanel(contentRect: CGRect(x: area.maxX - size.width - 12, y: area.maxY - size.height - 8,
                                               width: size.width, height: size.height),
@@ -44,7 +44,7 @@ final class Toast {
         }
         new.orderFrontRegardless()
         panel = new
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak new] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak new] in
             new?.orderOut(nil)
             if panel === new { panel = nil }
         }

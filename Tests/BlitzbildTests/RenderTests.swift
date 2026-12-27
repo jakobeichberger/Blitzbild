@@ -15,6 +15,8 @@ final class RenderTests: XCTestCase {
         return context.makeImage()!
     }
 
+    private func testShot() -> Shot { Shot(image: testImage(), scale: 2, frame: .zero) }
+
     private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> [Int] {
         let c = NSBitmapImageRep(cgImage: image).colorAt(x: x, y: y)!
         return [c.redComponent, c.greenComponent, c.blueComponent].map { Int(($0 * 255).rounded()) }
@@ -52,8 +54,8 @@ final class RenderTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let date = Date()
-        let first = try Output.save(testImage(), scale: 2, in: folder, date: date)
-        let second = try Output.save(testImage(), scale: 2, in: folder, date: date)
+        let first = try Output.save(testShot(), in: folder, date: date)
+        let second = try Output.save(testShot(), in: folder, date: date)
         XCTAssertNotEqual(first, second)
         XCTAssertEqual(NSImage(contentsOf: first)?.size, CGSize(width: 100, height: 50))
     }
@@ -61,7 +63,7 @@ final class RenderTests: XCTestCase {
     func testCopyProvidesPNG() throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        XCTAssertTrue(Output.copy(testImage(), scale: 2, to: pasteboard))
+        XCTAssertTrue(Output.copy(testShot(), to: pasteboard))
         let data = try XCTUnwrap(pasteboard.data(forType: .png))
         XCTAssertEqual(NSBitmapImageRep(data: data)?.pixelsWide, 200)
     }

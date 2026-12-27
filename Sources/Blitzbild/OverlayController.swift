@@ -7,14 +7,14 @@ private final class OverlayPanel: NSPanel {
 /// Zeigt je Bildschirm ein Fenster mit dem eingefrorenen Bild und meldet das Ergebnis.
 @MainActor
 final class OverlayController {
-    /// `nil` bedeutet abgebrochen.
-    typealias Completion = ((action: OverlayAction, image: CGImage, scale: CGFloat)?) -> Void
+    /// Das Ergebnis ist `nil`, wenn abgebrochen wurde.
+    typealias Completion = ((action: OverlayAction, shot: Shot)?) -> Void
 
     private var panels: [NSPanel] = []
     private var views: [OverlayView] = []
     private let completion: Completion
 
-    init(captures: [CapturedScreen], completion: @escaping Completion) {
+    init(captures: [CapturedScreen], instantAction: OverlayAction? = nil, completion: @escaping Completion) {
         self.completion = completion
         for capture in captures {
             let frame = capture.screen.frame
@@ -34,7 +34,8 @@ final class OverlayController {
             background.wantsLayer = true
             background.layer?.contents = capture.image
             background.layer?.contentsGravity = .resize
-            let view = OverlayView(frame: bounds, image: capture.image)
+            let view = OverlayView(frame: bounds, image: capture.image, windows: capture.windows)
+            view.instantAction = instantAction
             view.onAction = { [weak self, weak view] action in self?.finish(action, view: view) }
             view.onSelectionStarted = { [weak self, weak view] in
                 self?.views.filter { $0 !== view }.forEach { $0.clearSelection() }
@@ -53,6 +54,8 @@ final class OverlayController {
         guard panels.indices.contains(index) else { return }
         panels[index].makeKey()
         panels[index].makeFirstResponder(views[index])
+        let view = views[index]
+        view.trackCursor(view.convert(panels[index].mouseLocationOutsideOfEventStream, from: nil))
         NSCursor.crosshair.set()
     }
 
@@ -60,15 +63,17 @@ final class OverlayController {
 
     private func finish(_ action: OverlayAction, view: OverlayView?) {
         guard !panels.isEmpty else { return }
-        let image = action == .cancel ? nil : view?.render()
-        let scale = view?.scale ?? 1
+        var shot: Shot?
+        if action != .cancel, let view, let window = view.window, let image = view.render(), let selection = view.selection {
+            shot = Shot(image: image, scale: view.scale, frame: window.convertToScreen(view.convert(selection, to: nil)))
+        }
         panels.forEach { $0.orderOut(nil) }
         panels = []
         NSCursor.arrow.set()
         // Erst nach dem laufenden Tastatur-/Mausereignis freigeben.
         DispatchQueue.main.async { [self] in
             views = []
-            completion(image.map { (action, $0, scale) })
+            completion(shot.map { (action, $0) })
         }
     }
 }

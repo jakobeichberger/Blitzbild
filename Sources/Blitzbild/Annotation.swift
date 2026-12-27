@@ -1,7 +1,7 @@
 import AppKit
 
 enum Tool: CaseIterable {
-    case pen, line, arrow, rectangle, marker, text, pixelate
+    case pen, line, arrow, rectangle, marker, text, step, pixelate
 
     var symbol: String {
         switch self {
@@ -11,6 +11,7 @@ enum Tool: CaseIterable {
         case .rectangle: "rectangle"
         case .marker: "highlighter"
         case .text: "textformat"
+        case .step: "1.circle"
         case .pixelate: "squareshape.split.3x3"
         }
     }
@@ -23,6 +24,7 @@ enum Tool: CaseIterable {
         case .rectangle: "Rechteck"
         case .marker: "Textmarker"
         case .text: "Text"
+        case .step: "Nummerierte Schritte"
         case .pixelate: "Verpixeln"
         }
     }
@@ -95,6 +97,15 @@ struct Annotation {
             (text as NSString).draw(at: first, withAttributes: [
                 .font: Self.font(for: width), .foregroundColor: color,
             ])
+        case .step:
+            let radius = 9 + width * 1.5
+            let circle = NSBezierPath(ovalIn: CGRect(x: first.x - radius, y: first.y - radius, width: 2 * radius, height: 2 * radius))
+            circle.fill()
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: radius * 1.15, weight: .bold), .foregroundColor: color.readableForeground,
+            ]
+            let size = (text as NSString).size(withAttributes: attributes)
+            (text as NSString).draw(at: CGPoint(x: first.x - size.width / 2, y: first.y - size.height / 2), withAttributes: attributes)
         case .pixelate:
             drawPixelated(image: image, scale: scale, context: context)
         }
@@ -139,6 +150,14 @@ enum Renderer {
                                               height: CGFloat(image.height) / scale))
         annotations.forEach { $0.draw(over: image, scale: scale) }
         return context.makeImage()
+    }
+}
+
+extension NSColor {
+    /// Schwarz oder Weiß, je nachdem, was auf dieser Farbe besser lesbar ist.
+    var readableForeground: NSColor {
+        guard let c = usingColorSpace(.sRGB) else { return .white }
+        return 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent > 0.6 ? .black : .white
     }
 }
 

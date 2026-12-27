@@ -19,9 +19,8 @@ enum Output {
         return rep
     }
 
-    static func copy(_ image: CGImage, scale: CGFloat, to pasteboard: NSPasteboard = .general) -> Bool {
-        let rep = bitmap(image, scale: scale)
-        guard let png = rep.representation(using: .png, properties: [:]), let tiff = rep.tiffRepresentation else { return false }
+    static func copy(_ shot: Shot, to pasteboard: NSPasteboard = .general) -> Bool {
+        guard let png = shot.png, let tiff = bitmap(shot.image, scale: shot.scale).tiffRepresentation else { return false }
         pasteboard.clearContents()
         let item = NSPasteboardItem()
         item.setData(png, forType: .png)
@@ -29,22 +28,31 @@ enum Output {
         return pasteboard.writeObjects([item])
     }
 
-    static func save(_ image: CGImage, scale: CGFloat, in folder: URL = folder, date: Date = Date()) throws -> URL {
-        guard let png = bitmap(image, scale: scale).representation(using: .png, properties: [:]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
+
+    static func save(_ shot: Shot, in folder: URL = folder, date: Date = Date()) throws -> URL {
+        guard let png = shot.png else { throw CocoaError(.fileWriteUnknown) }
+        let url = try newFile("Screenshot", "png", in: folder, date: date)
+        try png.write(to: url, options: .withoutOverwriting)
+        return url
+    }
+
+    /// Freier Dateiname mit Datum; legt den Ordner bei Bedarf an.
+    static func newFile(_ prefix: String, _ type: String, in folder: URL = folder, date: Date = Date()) throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd 'um' HH.mm.ss"
-        let name = "Screenshot \(formatter.string(from: date))"
-        var url = folder.appendingPathComponent("\(name).png")
+        let name = "\(prefix) \(formatter.string(from: date))"
+        var url = folder.appendingPathComponent("\(name).\(type)")
         var number = 2
         while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent("\(name) (\(number)).png")
+            url = folder.appendingPathComponent("\(name) (\(number)).\(type)")
             number += 1
         }
-        try png.write(to: url, options: .withoutOverwriting)
         return url
     }
 }

@@ -4,17 +4,31 @@ import ScreenCaptureKit
 struct CapturedScreen {
     let screen: NSScreen
     let image: CGImage
+    /// Sichtbare Fenster von vorn nach hinten, Ursprung oben links auf diesem Bildschirm.
+    var windows: [CGRect] = []
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+
+    static var underMouse: NSScreen? { screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? main }
 }
 
 enum ScreenCapture {
+    struct NoDisplay: LocalizedError {
+        var errorDescription: String? { "Es ist gerade kein aktiver Bildschirm verfügbar." }
+    }
+
     /// Nimmt die angegebenen Bildschirme in voller Pixelauflösung auf.
     @MainActor
     static func capture(_ screens: [NSScreen]) async throws -> [CapturedScreen] {
+        let windows = visibleWindows()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         var result: [CapturedScreen] = []
         for screen in screens {
-            let key = NSDeviceDescriptionKey("NSScreenNumber")
-            guard let id = screen.deviceDescription[key] as? CGDirectDisplayID,
+            guard let id = screen.displayID,
                   let display = content.displays.first(where: { $0.displayID == id }) else { continue }
             let config = SCStreamConfiguration()
             config.width = Int(screen.frame.width * screen.backingScaleFactor)
@@ -24,8 +38,25 @@ enum ScreenCapture {
             config.colorSpaceName = CGColorSpace.sRGB
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            result.append(CapturedScreen(screen: screen, image: image))
+            result.append(CapturedScreen(screen: screen, image: image, windows: localize(windows, to: CGDisplayBounds(id))))
         }
+        if result.isEmpty { throw NoDisplay() }
         return result
+    }
+
+    /// Rechnet globale Fensterrahmen auf einen Bildschirm um und lässt Unsichtbares weg.
+    static func localize(_ windows: [CGRect], to display: CGRect) -> [CGRect] {
+        windows.map { $0.intersection(display) }
+            .filter { !$0.isNull && $0.width >= 40 && $0.height >= 40 }
+            .map { $0.offsetBy(dx: -display.minX, dy: -display.minY).integral }
+    }
+
+    private static func visibleWindows() -> [CGRect] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { info in
+            guard info[kCGWindowLayer as String] as? Int == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: bounds)
+        }
     }
 }

@@ -21,9 +21,12 @@ final class OverlayTests: XCTestCase {
             ("Geheimer Testtext in Zeile \(y), der verpixelt werden kann – äöüß" as NSString)
                 .draw(at: CGPoint(x: 40, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: 44)])
         }
+        UserDefaults.standard.removeObject(forKey: OverlayView.colorKey)
+        UserDefaults.standard.removeObject(forKey: OverlayView.widthKey)
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        view = OverlayView(frame: CGRect(origin: .zero, size: size), image: context.makeImage()!)
+        view = OverlayView(frame: CGRect(origin: .zero, size: size), image: context.makeImage()!,
+                           windows: [CGRect(x: 500, y: 300, width: 200, height: 150), CGRect(x: 450, y: 250, width: 400, height: 300)])
         actions = []
         view.onAction = { [unowned self] in actions.append($0) }
         window.contentView = view
@@ -121,6 +124,7 @@ final class OverlayTests: XCTestCase {
         try press("Verpixeln"); drag((80, 260), (450, 330))
         try press("Textmarker"); drag((90, 360), (400, 360))
         try press("Stift"); drag((500, 130), (540, 180), (580, 130), (620, 180), (660, 130))
+        try press("Nummerierte Schritte"); drag((700, 200), (700, 200)); drag((700, 250), (700, 250))
         try press("Farbe"); try press("Blau")
         try press("Text"); drag((480, 440), (480, 440))
         let editor = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextView }.first)
@@ -133,7 +137,46 @@ final class OverlayTests: XCTestCase {
         XCTAssertTrue(view.subviews.allSatisfy { !($0 is NSTextView) })
         try write(NSBitmapImageRep(cgImage: result), "result.png")
         XCTAssertNotEqual(result.dataProvider?.data as Data?, plain)
-        for _ in 0..<6 { command("z") }
+        for _ in 0..<8 { command("z") }
         XCTAssertEqual(view.render()?.dataProvider?.data as Data?, plain)
+    }
+
+    func testClickSelectsFrontmostWindow() throws {
+        view.trackCursor(CGPoint(x: 600, y: 350))
+        try snapshot("hover.png")
+        drag((600, 350), (600, 350))
+        XCTAssertEqual(view.selection, CGRect(x: 500, y: 300, width: 200, height: 150))
+        view.clearSelection()
+        drag((460, 260), (460, 260))
+        XCTAssertEqual(view.selection, CGRect(x: 450, y: 250, width: 400, height: 300))
+    }
+
+    func testInstantActionRunsAfterSelection() {
+        view.instantAction = .text
+        drag((100, 100), (300, 250))
+        XCTAssertEqual(actions, [.text])
+        XCTAssertTrue(view.subviews.allSatisfy(\.isHidden))
+    }
+
+    func testEscapeFirstPutsToolAway() throws {
+        drag((100, 100), (300, 250))
+        try press("Stift")
+        let escape = key(event: "\u{1b}", [], code: 53)
+        view.keyDown(with: escape)
+        XCTAssertEqual(actions, [])
+        view.keyDown(with: escape)
+        XCTAssertEqual(actions, [.cancel])
+    }
+
+    func testColorIsRemembered() throws {
+        drag((100, 100), (600, 500))
+        try press("Farbe"); try press("Grün")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: OverlayView.colorKey), "Grün")
+    }
+
+    func testNewActionsHaveShortcuts() {
+        drag((100, 100), (300, 250))
+        "ptegr".forEach { command(String($0)) }
+        XCTAssertEqual(actions, [.pin, .text, .claude, .search, .record])
     }
 }
