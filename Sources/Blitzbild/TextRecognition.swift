@@ -1,6 +1,17 @@
 import AppKit
 import Vision
 
+/// Erkannter Text mit der Lage jeder Zeile im Bild (Pixel, Ursprung oben links).
+struct RecognizedText: Sendable {
+    struct Line: Sendable {
+        var text: String
+        var rect: CGRect
+    }
+
+    var lines: [Line]
+    var text: String { lines.map(\.text).joined(separator: "\n") }
+}
+
 /// Liest Text lokal auf dem Gerät. Läuft im Hintergrund, eine Erkennung nach der anderen.
 enum TextRecognition {
     /// Vision übersieht kleine Schrift in großen Bildern, deshalb werden sie in Kacheln gelesen.
@@ -13,7 +24,7 @@ enum TextRecognition {
     private static let queue = DispatchQueue(label: "tech.eichberger.blitzbild.text", qos: .userInitiated)
 
     /// Startet die Erkennung sofort; das Ergebnis hat eine Zeile je erkannter Textzeile.
-    static func start(_ image: CGImage) -> Task<String, Error> {
+    static func start(_ image: CGImage) -> Task<RecognizedText, Error> {
         Task.detached(priority: .userInitiated) {
             let state = Cancellation()
             return try await withTaskCancellationHandler {
@@ -68,6 +79,8 @@ enum TextRecognition {
     private struct Piece {
         var text: String
         var rect: CGRect
+        /// Bei Zeilen über mehrere Kacheln der Teil in den Kacheln davor.
+        var earlier = CGRect.null
     }
 
     /// Zeilen aus Wörtern mit ihrer Lage im Bild (Pixel, Ursprung oben links).
@@ -94,10 +107,10 @@ enum TextRecognition {
         return lines
     }
 
-    private static func read(_ image: CGImage, _ state: Cancellation) throws -> String {
+    private static func read(_ image: CGImage, _ state: Cancellation) throws -> RecognizedText {
         let width = CGFloat(image.width), height = CGFloat(image.height)
         guard max(width, height) > maxSide else {
-            return try lines(in: image, state).map { $0.map(\.text).joined(separator: " ") }.joined(separator: "\n")
+            return result(try lines(in: image, state).compactMap(joined))
         }
 
         // Große Schrift passt womöglich in keine Kachel und kommt aus dem verkleinerten Gesamtbild.
@@ -111,7 +124,7 @@ enum TextRecognition {
 
         let columns = Int((width / tileCore).rounded(.up)), rows = Int((height / tileCore).rounded(.up))
         let core = CGSize(width: width / CGFloat(columns), height: height / CGFloat(rows))
-        var result: [Piece] = [], seen: [Piece] = []
+        var pieces: [Piece] = [], seen: [Piece] = []
         for row in 0..<rows {
             var rowPieces: [Piece] = []
             for column in 0..<columns {
@@ -132,18 +145,23 @@ enum TextRecognition {
                     if let index = open.first(where: { continues(rowPieces[$0].rect, piece.rect) }) {
                         open.remove(index)
                         rowPieces[index].text += " " + piece.text
+                        rowPieces[index].earlier = rowPieces[index].earlier.union(rowPieces[index].rect)
                         rowPieces[index].rect = piece.rect
                     } else {
                         rowPieces.append(piece)
                     }
                 }
             }
-            result += rowPieces
+            pieces += rowPieces
         }
         for piece in large.sorted(by: { $0.rect.minY < $1.rect.minY }).reversed() {
-            result.insert(piece, at: result.firstIndex { $0.rect.minY > piece.rect.minY } ?? result.count)
+            pieces.insert(piece, at: pieces.firstIndex { $0.rect.minY > piece.rect.minY } ?? pieces.count)
         }
-        return result.map(\.text).joined(separator: "\n")
+        return result(pieces)
+    }
+
+    private static func result(_ pieces: [Piece]) -> RecognizedText {
+        RecognizedText(lines: pieces.map { .init(text: $0.text, rect: $0.earlier.union($0.rect)) })
     }
 
     /// Liest eine Kachel samt Rand; bei falsch geratener Ausrichtung noch einmal mit anderem Rand.

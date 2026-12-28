@@ -17,7 +17,7 @@ final class FeatureTests: XCTestCase {
     }
 
     func testRecognizesGermanText() async throws {
-        let text = try await TextRecognition.start(textShot("Grüße aus der Straße 42").image).value
+        let text = try await TextRecognition.start(textShot("Grüße aus der Straße 42").image).value.text
         XCTAssertEqual(text, "Grüße aus der Straße 42")
     }
 
@@ -36,7 +36,7 @@ final class FeatureTests: XCTestCase {
             (long as NSString).draw(at: CGPoint(x: 60, y: 50 + row * 48), withAttributes: [.font: NSFont.systemFont(ofSize: 24)])
         }
         let start = Date()
-        let lines = try await TextRecognition.start(context.makeImage()!).value.split(separator: "\n").map(String.init)
+        let lines = try await TextRecognition.start(context.makeImage()!).value.text.split(separator: "\n").map(String.init)
         print("5K:", Date().timeIntervalSince(start), "s,", lines.count, "Zeilen")
         XCTAssertEqual(lines.first, "Große Überschrift")
         XCTAssertEqual(lines.count, 51)

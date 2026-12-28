@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Ton des Macs", #selector(toggleSystemAudio), checked: defaults.bool(forKey: Key.systemAudio)),
             item("Mikrofon", #selector(toggleMicrophone), checked: defaults.bool(forKey: Key.microphone)),
         ]))
+        menu.addItem(item("Erkannten Text hervorheben", #selector(toggleHighlight), checked: OverlayView.highlightsText))
         menu.addItem(item("Speicherort ändern …", #selector(chooseFolder)))
         menu.addItem(item("Bei der Anmeldung starten", #selector(toggleLoginItem),
                           checked: SMAppService.mainApp.status == .enabled))
@@ -201,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !hotKey.register(shortcut) { Toast.show("Das Tastenkürzel ist bereits belegt") }
     }
 
+    @objc private func toggleHighlight() { defaults.set(!OverlayView.highlightsText, forKey: OverlayView.highlightKey) }
     @objc private func toggleSystemAudio() { defaults.set(!defaults.bool(forKey: Key.systemAudio), forKey: Key.systemAudio) }
 
     @objc private func toggleMicrophone() {
@@ -270,7 +272,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Neue Aufnahme: ausführen und im Verlauf merken.
     private func deliver(_ action: OverlayAction, _ shot: Shot) {
         perform(action, shot)
-        if action != .record, action != .text { history.add(shot) }
+        switch action {
+        case .record, .text, .line: break
+        default: history.add(shot)
+        }
     }
 
     private func perform(_ action: OverlayAction, _ shot: Shot) {
@@ -285,6 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .pin:
             PinPanel.show(shot) { [weak self] in self?.perform($0, $1) }
+        case .line(let text):
+            Toast.show(Output.copy(text) ? "Zeile kopiert (\(text.count) Zeichen)" : "Kopieren fehlgeschlagen")
         case .text:
             Task { await recognizeText(in: shot) }
         case .claude:
@@ -313,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Toast.show("Text wird erkannt …", duration: 60)
             }
             defer { hint.cancel() }
-            let text = try await (shot.recognizedText ?? TextRecognition.start(shot.image)).value
+            let text = try await (shot.recognizedText ?? TextRecognition.start(shot.image)).value.text
             hint.cancel()
             // Ohne Treffer bleibt die Zwischenablage, wie sie war.
             if text.isEmpty { return Toast.show("Kein Text gefunden") }

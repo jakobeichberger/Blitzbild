@@ -171,18 +171,58 @@ final class OverlayTests: XCTestCase {
     func testTextIsRecognizedInBackgroundWithoutPixelatedParts() async throws {
         drag((0, 0), (1000, 200))
         let plain = try XCTUnwrap(view.recognizedText)
-        let text = try await plain.value
+        let text = try await plain.value.text
         XCTAssertTrue(text.contains("Geheimer Testtext"), text)
 
         try press("Verpixeln")
         drag((12, 10), (1000, 200)) // Neben dem Eckgriff beginnen.
-        let hidden = try await XCTUnwrap(view.recognizedText).value
+        let hidden = try await XCTUnwrap(view.recognizedText).value.text
         XCTAssertFalse(hidden.contains("Geheimer"), hidden)
         command("z")
-        let restored = try await XCTUnwrap(view.recognizedText).value
+        let restored = try await XCTUnwrap(view.recognizedText).value.text
         XCTAssertEqual(restored, text)
         view.clearSelection()
         XCTAssertNil(view.recognizedText)
+    }
+
+    func testRecognizedLinesAreHighlightedAndCopiedByClick() async throws {
+        UserDefaults.standard.removeObject(forKey: OverlayView.highlightKey)
+        defer { UserDefaults.standard.removeObject(forKey: OverlayView.highlightKey) }
+        func pixels() -> Data? {
+            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep.tiffRepresentation
+        }
+        drag((10, 100), (990, 400))
+        let export = view.render()?.dataProvider?.data as Data?
+        let bare = pixels()
+        _ = try await XCTUnwrap(view.recognizedText).value
+        for _ in 0..<50 where view.textLines.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let line = try XCTUnwrap(view.textLines.first { $0.text.contains("Geheimer Testtext") })
+        XCTAssertTrue(view.selection!.contains(line.rect))
+        XCTAssertNotEqual(pixels(), bare)
+        XCTAssertEqual(view.render()?.dataProvider?.data as Data?, export)
+        view.trackCursor(CGPoint(x: line.rect.midX, y: line.rect.midY))
+        try snapshot("highlight.png")
+
+        // Mit Werkzeug oder abgeschaltet: keine Markierung und kein Kopieren.
+        view.trackCursor(nil)
+        try press("Stift")
+        try press("Stift")
+        UserDefaults.standard.set(false, forKey: OverlayView.highlightKey)
+        XCTAssertEqual(pixels(), bare)
+        let point = (line.rect.midX, line.rect.midY)
+        drag(point, point)
+        XCTAssertEqual(actions, [])
+        UserDefaults.standard.removeObject(forKey: OverlayView.highlightKey)
+        drag(point, point)
+        XCTAssertEqual(actions, [.line(line.text)])
+
+        // Ziehen verschiebt weiterhin die Auswahl und verwirft die alten Zeilen.
+        drag(point, (point.0, point.1 + 50))
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(view.selection?.minY, 150)
+        XCTAssertTrue(view.textLines.isEmpty)
     }
 
     func testColorIsRemembered() throws {

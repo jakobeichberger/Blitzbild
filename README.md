@@ -14,6 +14,7 @@ Klick auf das Symbol in der Menüleiste oder **⇧⌘2** startet die Auswahl. Re
 | ⌘C oder Eingabe | Kopieren |
 | ⌘S | Als PNG speichern (Standard: `~/Pictures/Blitzbild`) |
 | ⌘P | Anpinnen (ziehen, Mausrad für Größe, Doppelklick schließt) |
+| Klick auf markierte Zeile | Nur diese Textzeile kopieren (Markierung im Menü abschaltbar) |
 | ⌘T | Text kopieren (wird schon während der Auswahl im Hintergrund erkannt) |
 | ⌘E | An die Claude-App senden |
 | ⌘G | Bildersuche mit Google (dort mit ⌘V einfügen) |

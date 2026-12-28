@@ -6,7 +6,7 @@ final class Shot {
     let scale: CGFloat
     let frame: CGRect
     /// Schon während der Auswahl begonnene Texterkennung.
-    var recognizedText: Task<String, Error>?
+    var recognizedText: Task<RecognizedText, Error>?
     lazy var png: Data? = Output.bitmap(image, scale: scale).representation(using: .png, properties: [:])
 
     init(image: CGImage, scale: CGFloat, frame: CGRect) {

@@ -1,7 +1,11 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum OverlayAction { case copy, save, pin, text, claude, search, share, record, cancel }
+enum OverlayAction: Equatable {
+    case copy, save, pin, text, claude, search, share, record, cancel
+    /// Eine einzelne erkannte Textzeile kopieren.
+    case line(String)
+}
 
 /// Liegt über dem eingefrorenen Bildschirm: Auswahl aufziehen, anpassen und darauf zeichnen.
 final class OverlayView: NSView, NSTextViewDelegate {
@@ -25,6 +29,8 @@ final class OverlayView: NSView, NSTextViewDelegate {
 
     static let colorKey = "drawColor"
     static let widthKey = "drawWidth"
+    static let highlightKey = "highlightText"
+    static var highlightsText: Bool { UserDefaults.standard.object(forKey: highlightKey) as? Bool ?? true }
 
     let image: CGImage
     let scale: CGFloat
@@ -37,7 +43,10 @@ final class OverlayView: NSView, NSTextViewDelegate {
     private(set) var selection: CGRect? { didSet { if selection != oldValue { discardText() } } }
     private var annotations: [Annotation] = [] { didSet { discardText() } }
     /// Im Hintergrund erkannter Text zum aktuellen Stand von Auswahl und Zeichnungen.
-    private(set) var recognizedText: Task<String, Error>?
+    private(set) var recognizedText: Task<RecognizedText, Error>?
+    /// Erkannte Zeilen in Bildschirmpunkten, zum Hervorheben und Anklicken.
+    private(set) var textLines: [RecognizedText.Line] = []
+    private var hoveredLine: CGRect?
     private var redoStack: [Annotation] = []
     private var current: Annotation?
     private var tool: Tool?
@@ -82,12 +91,43 @@ final class OverlayView: NSView, NSTextViewDelegate {
     private func discardText() {
         recognizedText?.cancel()
         recognizedText = nil
+        textLines = []
+        hoveredLine = nil
     }
 
     /// Liest den Text schon vorab, damit er bei ⌘T bereitliegt. Verpixeltes bleibt dabei unlesbar.
     private func prepareText() {
         guard recognizedText == nil, instantAction == nil, textEditor == nil, selection != nil, let image = render() else { return }
-        recognizedText = TextRecognition.start(image)
+        let task = TextRecognition.start(image)
+        recognizedText = task
+        Task { @MainActor [weak self] in
+            guard let result = try? await task.value, let self, recognizedText == task, let selection else { return }
+            textLines = result.lines.map { line in
+                let rect = CGRect(x: selection.minX + line.rect.minX / self.scale, y: selection.minY + line.rect.minY / self.scale,
+                                  width: line.rect.width / self.scale, height: line.rect.height / self.scale)
+                return .init(text: line.text, rect: rect.insetBy(dx: -3, dy: -2).intersection(selection))
+            }
+            needsDisplay = true
+        }
+    }
+
+    /// Nur ohne Werkzeug, damit die Markierung beim Zeichnen nicht stört.
+    private func textLine(at point: CGPoint) -> RecognizedText.Line? {
+        showsTextLines ? textLines.first { $0.rect.contains(point) } : nil
+    }
+
+    private var showsTextLines: Bool { tool == nil && textEditor == nil && Self.highlightsText }
+
+    private func drawTextLines() {
+        guard showsTextLines else { return }
+        for line in textLines where !line.rect.isEmpty {
+            let path = NSBezierPath(roundedRect: line.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+            let isHovered = line.rect == hoveredLine
+            NSColor.controlAccentColor.withAlphaComponent(isHovered ? 0.4 : 0.18).setFill()
+            path.fill()
+            NSColor.controlAccentColor.withAlphaComponent(isHovered ? 1 : 0.55).setStroke()
+            path.stroke()
+        }
     }
 
     func clearSelection() {
@@ -147,6 +187,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
         commitText()
         tool = tool == newTool ? nil : newTool
         toolButtons.forEach { $1.isActive = $0 == tool }
+        needsDisplay = true
     }
 
     private func layoutToolbars() {
@@ -215,6 +256,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
 
         NSGraphicsContext.saveGraphicsState()
         selection.clip()
+        drawTextLines()
         (annotations + [current].compactMap { $0 }).forEach { $0.draw(over: image, scale: scale) }
         NSGraphicsContext.restoreGraphicsState()
 
@@ -312,6 +354,11 @@ final class OverlayView: NSView, NSTextViewDelegate {
         let window = selection == nil ? inside.flatMap { p in windows.first { $0.contains(p) } } : nil
         if window != hoveredWindow {
             hoveredWindow = window
+            needsDisplay = true
+        }
+        let line = inside.flatMap { textLine(at: $0) }?.rect
+        if line != hoveredLine {
+            hoveredLine = line
             needsDisplay = true
         }
     }
@@ -438,6 +485,10 @@ final class OverlayView: NSView, NSTextViewDelegate {
                 return
             }
         }
+        // Klick ohne Verschieben kopiert die Zeile unter der Maus.
+        if case .moving(let start, let original) = finished, original == selection, let line = textLine(at: start) {
+            return onAction(.line(line.text))
+        }
         prepareText()
     }
 
@@ -477,7 +528,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
             else if handle.dy == 0 { NSCursor.resizeLeftRight.set() }
             else { NSCursor.crosshair.set() }
         } else if let selection, selection.contains(raw) {
-            (tool == nil ? NSCursor.openHand : tool == .text ? NSCursor.iBeam : NSCursor.crosshair).set()
+            (textLine(at: raw) != nil ? NSCursor.pointingHand : tool == nil ? NSCursor.openHand : tool == .text ? NSCursor.iBeam : NSCursor.crosshair).set()
         } else {
             NSCursor.crosshair.set()
         }
