@@ -225,6 +225,81 @@ final class OverlayTests: XCTestCase {
         XCTAssertTrue(view.textLines.isEmpty)
     }
 
+    func testAnnotationsCanBeMovedRecoloredAndDeleted() throws {
+        drag((50, 100), (900, 600))
+        try press("Rechteck"); drag((100, 150), (300, 300))
+        try press("Nummerierte Schritte")
+        for x in [400, 500, 600] as [CGFloat] { drag((x, 200), (x, 200)) }
+        try press("Nummerierte Schritte")
+        XCTAssertEqual(view.annotations.count, 4)
+        let selection = view.selection
+
+        drag((100, 200), (130, 240)) // am Rahmen
+        XCTAssertEqual(view.annotations[0].rect, CGRect(x: 130, y: 190, width: 200, height: 150))
+        XCTAssertEqual(view.selection, selection)
+        view.keyDown(with: key(event: "", [], code: 124))
+        XCTAssertEqual(view.annotations[0].rect.minX, 131)
+        try press("Farbe"); try press("Grün")
+        XCTAssertEqual(view.annotations[0].color, OverlayView.palette[3].1)
+        try snapshot("edit.png")
+
+        drag((500, 200), (500, 200))
+        view.keyDown(with: key(event: "", [], code: 51))
+        XCTAssertEqual(view.annotations.dropFirst().map(\.text), ["1", "2"])
+        XCTAssertEqual(view.annotations.last?.points.first?.x, 600)
+        for _ in 0..<4 { command("z") }
+        XCTAssertEqual(view.annotations[0].rect, CGRect(x: 100, y: 150, width: 200, height: 150))
+        XCTAssertEqual(view.annotations.map(\.text), ["", "1", "2", "3"])
+
+        // Im Inneren des Rechtecks wird weiter die Auswahl verschoben.
+        drag((200, 220), (210, 220))
+        XCTAssertEqual(view.selection?.minX, 60)
+        // Esc hebt erst die Markierung auf.
+        drag((100, 200), (100, 200))
+        let escape = key(event: "\u{1b}", [], code: 53)
+        view.keyDown(with: escape)
+        XCTAssertEqual(actions, [])
+        view.keyDown(with: escape)
+        XCTAssertEqual(actions, [.cancel])
+    }
+
+    func testCodesAndLinksAskBeforeOpening() async throws {
+        let filter = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data("https://example.com/code".utf8)])!
+        let code = CIContext().createCGImage(filter.outputImage!.transformed(by: .init(scaleX: 10, y: 10)), from: filter.outputImage!.extent.applying(.init(scaleX: 10, y: 10)))!
+        let context = CGContext(data: nil, width: 2000, height: 1400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor.white.setFill()
+        CGRect(x: 0, y: 0, width: 2000, height: 1400).fill()
+        context.draw(code, in: CGRect(x: 200, y: 800, width: code.width, height: code.height))
+        ("Mehr unter www.example.org" as NSString).draw(at: CGPoint(x: 900, y: 900), withAttributes: [.font: NSFont.systemFont(ofSize: 44)])
+        view = OverlayView(frame: CGRect(origin: .zero, size: size), image: context.makeImage()!)
+        view.onAction = { [unowned self] in actions.append($0) }
+        window.contentView = view
+
+        drag((10, 10), (990, 690))
+        _ = try await XCTUnwrap(view.recognizedText).value
+        for _ in 0..<50 where view.codes.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        func click(_ rect: CGRect) { drag((rect.midX, rect.midY), (rect.midX, rect.midY)) }
+        func bar() -> LinkBar? { view.subviews.compactMap { $0 as? LinkBar }.first }
+        func tap(_ title: String) throws {
+            let buttons = try XCTUnwrap(bar()).subviews.flatMap(\.subviews).compactMap { $0 as? ToolbarButton }
+            try XCTUnwrap(buttons.first { $0.toolTip == title }, title).performClick(nil)
+        }
+        let found = try XCTUnwrap(view.codes.first)
+        XCTAssertEqual(found.text, "https://example.com/code")
+        click(found.rect)
+        XCTAssertEqual(actions, [])
+        try snapshot("code.png")
+        try tap("Link öffnen"); try tap("Inhalt kopieren")
+        XCTAssertEqual(actions, [.open(URL(string: "https://example.com/code")!), .line("https://example.com/code")])
+        click(try XCTUnwrap(view.textLines.first { $0.text.contains("example.org") }).rect)
+        try tap("Link kopieren")
+        XCTAssertEqual(actions.last, .line("https://www.example.org"))
+        drag((900, 600), (900, 600))
+        XCTAssertNil(bar())
+    }
+
     func testColorIsRemembered() throws {
         drag((100, 100), (600, 500))
         try press("Farbe"); try press("Grün")
@@ -233,7 +308,7 @@ final class OverlayTests: XCTestCase {
 
     func testNewActionsHaveShortcuts() {
         drag((100, 100), (300, 250))
-        "ptegr".forEach { command(String($0)) }
-        XCTAssertEqual(actions, [.pin, .text, .claude, .search, .record])
+        "ptegrld".forEach { command(String($0)) }
+        XCTAssertEqual(actions, [.pin, .text, .claude, .search, .record, .translate, .scroll])
     }
 }

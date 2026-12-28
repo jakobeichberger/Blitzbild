@@ -2,9 +2,10 @@ import AppKit
 import Carbon.HIToolbox
 
 enum OverlayAction: Equatable {
-    case copy, save, pin, text, claude, search, share, record, cancel
+    case copy, save, pin, text, translate, claude, search, share, scroll, record, cancel
     /// Eine einzelne erkannte Textzeile kopieren.
     case line(String)
+    case open(URL)
 }
 
 /// Liegt über dem eingefrorenen Bildschirm: Auswahl aufziehen, anpassen und darauf zeichnen.
@@ -15,6 +16,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
         case moving(start: CGPoint, original: CGRect)
         case resizing(dx: Int, dy: Int, original: CGRect)
         case drawing
+        case movingAnnotation(Int, start: CGPoint, original: [Annotation])
     }
 
     static let palette: [(String, NSColor)] = [
@@ -41,13 +43,18 @@ final class OverlayView: NSView, NSTextViewDelegate {
     var onSelectionStarted: () -> Void = {}
 
     private(set) var selection: CGRect? { didSet { if selection != oldValue { discardText() } } }
-    private var annotations: [Annotation] = [] { didSet { discardText() } }
+    private(set) var annotations: [Annotation] = [] { didSet { discardText() } }
     /// Im Hintergrund erkannter Text zum aktuellen Stand von Auswahl und Zeichnungen.
     private(set) var recognizedText: Task<RecognizedText, Error>?
     /// Erkannte Zeilen in Bildschirmpunkten, zum Hervorheben und Anklicken.
     private(set) var textLines: [RecognizedText.Line] = []
+    private(set) var codes: [RecognizedText.Line] = []
+    private var linkBar: LinkBar?
     private var hoveredLine: CGRect?
-    private var redoStack: [Annotation] = []
+    /// Frühere und zurückgenommene Stände der Zeichnungen.
+    private var undoStack: [[Annotation]] = []
+    private var redoStack: [[Annotation]] = []
+    private var selectedAnnotation: Int? { didSet { deleteButton.isEnabled = selectedAnnotation != nil } }
     private var current: Annotation?
     private var tool: Tool?
     private var color: NSColor
@@ -59,6 +66,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
 
     private var toolButtons: [Tool: ToolbarButton] = [:]
     private var colorButton: ToolbarButton!
+    private var deleteButton: ToolbarButton!
     private var toolsBar: Toolbar!
     private var actionsBar: Toolbar!
     private var paletteBar: Toolbar!
@@ -92,6 +100,8 @@ final class OverlayView: NSView, NSTextViewDelegate {
         recognizedText?.cancel()
         recognizedText = nil
         textLines = []
+        codes = []
+        closeLinkBar()
         hoveredLine = nil
     }
 
@@ -102,32 +112,65 @@ final class OverlayView: NSView, NSTextViewDelegate {
         recognizedText = task
         Task { @MainActor [weak self] in
             guard let result = try? await task.value, let self, recognizedText == task, let selection else { return }
-            textLines = result.lines.map { line in
-                let rect = CGRect(x: selection.minX + line.rect.minX / self.scale, y: selection.minY + line.rect.minY / self.scale,
-                                  width: line.rect.width / self.scale, height: line.rect.height / self.scale)
-                return .init(text: line.text, rect: rect.insetBy(dx: -3, dy: -2).intersection(selection))
+            let toView = { [scale] (line: RecognizedText.Line) in
+                let rect = CGRect(x: selection.minX + line.rect.minX / scale, y: selection.minY + line.rect.minY / scale,
+                                  width: line.rect.width / scale, height: line.rect.height / scale)
+                return RecognizedText.Line(text: line.text, rect: rect.insetBy(dx: -3, dy: -2).intersection(selection))
             }
+            textLines = result.lines.map(toView)
+            codes = result.codes.map(toView)
             needsDisplay = true
         }
     }
 
     /// Nur ohne Werkzeug, damit die Markierung beim Zeichnen nicht stört.
     private func textLine(at point: CGPoint) -> RecognizedText.Line? {
-        showsTextLines ? textLines.first { $0.rect.contains(point) } : nil
+        showsTextLines ? (codes + textLines).first { $0.rect.contains(point) } : nil
     }
 
     private var showsTextLines: Bool { tool == nil && textEditor == nil && Self.highlightsText }
 
     private func drawTextLines() {
         guard showsTextLines else { return }
-        for line in textLines where !line.rect.isEmpty {
+        for (line, isCode) in codes.map({ ($0, true) }) + textLines.map({ ($0, false) }) where !line.rect.isEmpty {
             let path = NSBezierPath(roundedRect: line.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
             let isHovered = line.rect == hoveredLine
-            NSColor.controlAccentColor.withAlphaComponent(isHovered ? 0.4 : 0.18).setFill()
+            let color = isCode ? NSColor.systemGreen : .controlAccentColor
+            color.withAlphaComponent(isHovered ? 0.4 : 0.18).setFill()
             path.fill()
-            NSColor.controlAccentColor.withAlphaComponent(isHovered ? 1 : 0.55).setStroke()
+            color.withAlphaComponent(isHovered ? 1 : 0.55).setStroke()
             path.stroke()
         }
+    }
+
+    /// Codes und Zeilen mit Link fragen erst nach, einfache Zeilen werden gleich kopiert.
+    private func activate(_ line: RecognizedText.Line) {
+        let isCode = codes.contains { $0.rect == line.rect && $0.text == line.text }
+        let url = RecognizedText.link(in: line.text)
+        guard isCode || url != nil else { return onAction(.line(line.text)) }
+        var buttons: [ToolbarButton] = []
+        if let url {
+            buttons.append(ToolbarButton(symbol: "safari", title: "Link öffnen") { [unowned self] in onAction(.open(url)) })
+            if !isCode {
+                let address = url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
+                buttons.append(ToolbarButton(symbol: "link", title: "Link kopieren") { [unowned self] in onAction(.line(address)) })
+            }
+        }
+        buttons.append(ToolbarButton(symbol: "doc.on.doc", title: isCode ? "Inhalt kopieren" : "Zeile kopieren") { [unowned self] in
+            onAction(.line(line.text))
+        })
+        closeLinkBar()
+        let bar = LinkBar(text: isCode ? line.text : url?.absoluteString ?? line.text, buttons: buttons)
+        let below = line.rect.maxY + 6
+        bar.setFrameOrigin(CGPoint(x: min(max(line.rect.minX, 8), bounds.maxX - bar.frame.width - 8),
+                                   y: below + bar.frame.height > bounds.maxY ? max(line.rect.minY - 6 - bar.frame.height, 8) : below))
+        addSubview(bar)
+        linkBar = bar
+    }
+
+    private func closeLinkBar() {
+        linkBar?.removeFromSuperview()
+        linkBar = nil
     }
 
     func clearSelection() {
@@ -135,7 +178,9 @@ final class OverlayView: NSView, NSTextViewDelegate {
         textEditor = nil
         selection = nil
         annotations = []
+        undoStack = []
         redoStack = []
+        selectedAnnotation = nil
         refresh()
     }
 
@@ -152,6 +197,9 @@ final class OverlayView: NSView, NSTextViewDelegate {
         }
         buttons.append(colorButton)
         buttons.append(ToolbarButton(symbol: "arrow.uturn.backward", title: "Rückgängig (⌘Z)") { [unowned self] in undo() })
+        deleteButton = ToolbarButton(symbol: "trash", title: "Angeklickte Zeichnung löschen (⌫)") { [unowned self] in deleteSelected() }
+        deleteButton.isEnabled = false
+        buttons.append(deleteButton)
         toolsBar = Toolbar(buttons: buttons, vertical: true)
 
         actionsBar = Toolbar(buttons: [
@@ -159,9 +207,11 @@ final class OverlayView: NSView, NSTextViewDelegate {
             ToolbarButton(symbol: "square.and.arrow.down", title: "Speichern (⌘S)") { [unowned self] in onAction(.save) },
             ToolbarButton(symbol: "pin", title: "Anpinnen (⌘P)") { [unowned self] in onAction(.pin) },
             ToolbarButton(symbol: "text.viewfinder", title: "Text erkennen und kopieren (⌘T)") { [unowned self] in onAction(.text) },
+            ToolbarButton(symbol: "translate", title: "Text übersetzen (⌘L)") { [unowned self] in onAction(.translate) },
             ToolbarButton(symbol: "sparkles", title: "An Claude senden (⌘E)") { [unowned self] in onAction(.claude) },
             ToolbarButton(symbol: "magnifyingglass", title: "Bildersuche mit Google (⌘G)") { [unowned self] in onAction(.search) },
             ToolbarButton(symbol: "square.and.arrow.up", title: "Teilen …") { [unowned self] in onAction(.share) },
+            ToolbarButton(symbol: "arrow.up.and.down.text.horizontal", title: "Scrollend aufnehmen (⌘D)") { [unowned self] in onAction(.scroll) },
             ToolbarButton(symbol: "record.circle", title: "Video aufnehmen (⌘R)") { [unowned self] in onAction(.record) },
             ToolbarButton(symbol: "xmark", title: "Abbrechen (Esc)") { [unowned self] in onAction(.cancel) },
         ], vertical: false)
@@ -173,6 +223,13 @@ final class OverlayView: NSView, NSTextViewDelegate {
                 colorButton.image = ToolbarButton.swatch(color)
                 textEditor?.textColor = color
                 textEditor?.insertionPointColor = color
+                if let index = selectedAnnotation {
+                    var new = annotations
+                    new[index].color = color
+                    edit(new)
+                    refresh()
+                    prepareText()
+                }
                 paletteBar.isHidden = true
             }
         }, vertical: false)
@@ -185,6 +242,8 @@ final class OverlayView: NSView, NSTextViewDelegate {
 
     private func select(_ newTool: Tool) {
         commitText()
+        closeLinkBar()
+        selectedAnnotation = nil
         tool = tool == newTool ? nil : newTool
         toolButtons.forEach { $1.isActive = $0 == tool }
         needsDisplay = true
@@ -259,6 +318,15 @@ final class OverlayView: NSView, NSTextViewDelegate {
         drawTextLines()
         (annotations + [current].compactMap { $0 }).forEach { $0.draw(over: image, scale: scale) }
         NSGraphicsContext.restoreGraphicsState()
+        if let index = selectedAnnotation {
+            let frame = NSBezierPath(roundedRect: annotations[index].bounds.insetBy(dx: -4, dy: -4), xRadius: 4, yRadius: 4)
+            frame.lineWidth = 1.5
+            NSColor.white.setStroke()
+            frame.stroke()
+            frame.setLineDash([4, 3], count: 2, phase: 0)
+            NSColor.controlAccentColor.setStroke()
+            frame.stroke()
+        }
 
         let border = NSBezierPath(rect: selection.insetBy(dx: -0.5, dy: -0.5))
         NSColor.white.setStroke()
@@ -403,9 +471,15 @@ final class OverlayView: NSView, NSTextViewDelegate {
         let wasEditing = textEditor != nil
         commitText()
         let point = location(event)
+        closeLinkBar()
+        let hit = tool == nil && selection?.contains(point) == true ? annotations.lastIndex { $0.contains(point) } : nil
+        selectedAnnotation = nil
 
         if let handle = handle(at: point), let selection {
             drag = .resizing(dx: handle.dx, dy: handle.dy, original: selection)
+        } else if let hit {
+            selectedAnnotation = hit
+            drag = .movingAnnotation(hit, start: point, original: annotations)
         } else if let selection, selection.contains(point) {
             switch tool {
             case nil:
@@ -415,8 +489,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
                 return
             case .step:
                 let number = annotations.filter { $0.tool == .step }.count + 1
-                annotations.append(Annotation(tool: .step, color: color, width: lineWidth, points: [point], text: "\(number)"))
-                redoStack = []
+                edit(annotations + [Annotation(tool: .step, color: color, width: lineWidth, points: [point], text: "\(number)")])
                 drag = .none
             case let tool?:
                 current = Annotation(tool: tool, color: color, width: lineWidth, points: [point])
@@ -438,6 +511,8 @@ final class OverlayView: NSView, NSTextViewDelegate {
             return
         case .selecting(let anchor):
             selection = CGRect(corner: anchor, opposite: point)
+        case .movingAnnotation(let index, let start, let original):
+            annotations[index] = original[index].moved(dx: point.x - start.x, dy: point.y - start.y)
         case .moving(let start, let original):
             move(original, dx: point.x - start.x, dy: point.y - start.y)
         case .resizing(let dx, let dy, let r):
@@ -469,10 +544,13 @@ final class OverlayView: NSView, NSTextViewDelegate {
             selection = windows.first { $0.contains(anchor) }
         }
         hoveredWindow = nil
+        if case .movingAnnotation(let index, _, let original) = finished, annotations[index].points != original[index].points {
+            undoStack.append(original)
+            redoStack = []
+        }
         if case .drawing = finished, let annotation = current {
             if annotation.points.count > 1 || annotation.tool == .pen || annotation.tool == .marker {
-                annotations.append(annotation)
-                redoStack = []
+                edit(annotations + [annotation])
             }
             current = nil
         }
@@ -487,7 +565,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
         }
         // Klick ohne Verschieben kopiert die Zeile unter der Maus.
         if case .moving(let start, let original) = finished, original == selection, let line = textLine(at: start) {
-            return onAction(.line(line.text))
+            return activate(line)
         }
         prepareText()
     }
@@ -523,12 +601,14 @@ final class OverlayView: NSView, NSTextViewDelegate {
         let raw = convert(event.locationInWindow, from: nil)
         if [toolsBar, actionsBar, paletteBar].contains(where: { !$0!.isHidden && $0!.frame.contains(raw) }) {
             NSCursor.arrow.set()
+        } else if linkBar?.frame.contains(raw) == true {
+            NSCursor.arrow.set()
         } else if let handle = handle(at: raw) {
             if handle.dx == 0 { NSCursor.resizeUpDown.set() }
             else if handle.dy == 0 { NSCursor.resizeLeftRight.set() }
             else { NSCursor.crosshair.set() }
         } else if let selection, selection.contains(raw) {
-            (textLine(at: raw) != nil ? NSCursor.pointingHand : tool == nil ? NSCursor.openHand : tool == .text ? NSCursor.iBeam : NSCursor.crosshair).set()
+            (tool == nil && annotations.contains { $0.contains(raw) } ? NSCursor.openHand : textLine(at: raw) != nil ? NSCursor.pointingHand : tool == nil ? NSCursor.openHand : tool == .text ? NSCursor.iBeam : NSCursor.crosshair).set()
         } else {
             NSCursor.crosshair.set()
         }
@@ -578,9 +658,8 @@ final class OverlayView: NSView, NSTextViewDelegate {
         guard let editor = textEditor else { return }
         textEditor = nil
         if !editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            annotations.append(Annotation(tool: .text, color: color, width: lineWidth,
-                                          points: [editor.frame.origin], text: editor.string))
-            redoStack = []
+            edit(annotations + [Annotation(tool: .text, color: color, width: lineWidth,
+                                           points: [editor.frame.origin], text: editor.string)])
         }
         editor.removeFromSuperview()
         window?.makeFirstResponder(self)
@@ -589,15 +668,42 @@ final class OverlayView: NSView, NSTextViewDelegate {
 
     // MARK: Tastatur
 
+    /// Neuer Stand der Zeichnungen, der sich zurücknehmen lässt.
+    private func edit(_ new: [Annotation]) {
+        undoStack.append(annotations)
+        redoStack = []
+        annotations = new
+    }
+
+    private func deleteSelected() {
+        guard let index = selectedAnnotation else { return }
+        selectedAnnotation = nil
+        var new = annotations
+        new.remove(at: index)
+        // Schritte bleiben fortlaufend nummeriert.
+        for (number, index) in new.indices.filter({ new[$0].tool == .step }).enumerated() { new[index].text = "\(number + 1)" }
+        edit(new)
+        refresh()
+        prepareText()
+    }
+
     private func undo() {
         commitText()
-        if let last = annotations.popLast() { redoStack.append(last) }
+        selectedAnnotation = nil
+        if let last = undoStack.popLast() {
+            redoStack.append(annotations)
+            annotations = last
+        }
         refresh()
         prepareText()
     }
 
     private func redo() {
-        if let last = redoStack.popLast() { annotations.append(last) }
+        selectedAnnotation = nil
+        if let last = redoStack.popLast() {
+            undoStack.append(annotations)
+            annotations = last
+        }
         refresh()
         prepareText()
     }
@@ -620,6 +726,8 @@ final class OverlayView: NSView, NSTextViewDelegate {
         case "s" where selection != nil: onAction(.save)
         case "p" where selection != nil: onAction(.pin)
         case "t" where selection != nil: onAction(.text)
+        case "l" where selection != nil: onAction(.translate)
+        case "d" where selection != nil: onAction(.scroll)
         case "e" where selection != nil: onAction(.claude)
         case "g" where selection != nil: onAction(.search)
         case "r" where selection != nil: onAction(.record)
@@ -640,7 +748,18 @@ final class OverlayView: NSView, NSTextViewDelegate {
         switch Int(event.keyCode) {
         case kVK_Escape:
             // Erst das Werkzeug weglegen, damit eine Zeichnung nicht versehentlich verloren geht.
-            if let tool { select(tool) } else { onAction(.cancel) }
+            if let tool {
+                select(tool)
+            } else if linkBar != nil || selectedAnnotation != nil {
+                closeLinkBar()
+                selectedAnnotation = nil
+                needsDisplay = true
+            } else {
+                onAction(.cancel)
+            }
+            return
+        case kVK_Delete, kVK_ForwardDelete:
+            deleteSelected()
             return
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if selection != nil { onAction(.copy) }
@@ -652,7 +771,11 @@ final class OverlayView: NSView, NSTextViewDelegate {
         default: return
         }
         guard let r = selection else { return }
-        if event.modifierFlags.contains(.shift) {
+        if let index = selectedAnnotation {
+            var new = annotations
+            new[index] = new[index].moved(dx: step.0, dy: step.1)
+            edit(new)
+        } else if event.modifierFlags.contains(.shift) {
             selection = CGRect(x: r.minX, y: r.minY,
                                width: min(max(r.width + step.0, 3), bounds.width - r.minX),
                                height: min(max(r.height + step.1, 3), bounds.height - r.minY))

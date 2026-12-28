@@ -11,6 +11,11 @@ final class Toast {
         override func mouseDown(with event: NSEvent) { onClick?() }
     }
 
+    static func hide() {
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
     static func show(_ message: String, duration: TimeInterval = 2.5, onClick: (() -> Void)? = nil) {
         panel?.orderOut(nil)
         let label = NSTextField(labelWithString: message)

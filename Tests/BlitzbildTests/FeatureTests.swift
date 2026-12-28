@@ -55,11 +55,66 @@ final class FeatureTests: XCTestCase {
         let history = History()
         for number in 1...12 { history.add(textShot("Nummer \(number)")) }
         XCTAssertEqual(history.entries.count, 10)
-        let shot = try XCTUnwrap(history.entries.first?.shot)
+        let shot = try XCTUnwrap(history.entries.first.flatMap { history.shot($0.id) })
         XCTAssertEqual([shot.image.width, shot.image.height], [1200, 200])
         XCTAssertEqual(shot.size, CGSize(width: 600, height: 100))
         history.clear()
         XCTAssertTrue(history.entries.isEmpty)
+    }
+
+    func testStoredHistorySurvivesRestartAndIsSearchable() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func files() -> Int { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".png") }.count }
+        var history = History(folder: folder)
+        history.add(textShot("Uralt"), date: Date(timeIntervalSinceNow: -31 * 24 * 3600))
+        XCTAssertTrue(history.entries.isEmpty)
+        for number in 1...12 { history.setText("Rechnung Müller \(number)", for: try XCTUnwrap(history.add(textShot("Nummer \(number)")))) }
+
+        history = History(folder: folder)
+        XCTAssertEqual([history.entries.count, files()], [12, 12])
+        XCTAssertEqual(history.search("muller RECHNUNG").count, 12)
+        XCTAssertEqual(history.search("müller 11").map(\.text), ["Rechnung Müller 11"])
+        XCTAssertTrue(history.search("Angebot").isEmpty)
+        XCTAssertEqual(history.shot(history.entries[0].id)?.image.width, 1200)
+        XCTAssertNotNil(history.thumbnail(history.entries[0]))
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("index.json").path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+        history.remove(history.entries[0].id)
+        XCTAssertEqual(files(), 11)
+
+        // Ausschalten löscht die Dateien, die letzten zehn bleiben im Speicher.
+        history.setFolder(nil)
+        XCTAssertEqual([history.entries.count, files()], [10, 0])
+        XCTAssertNotNil(history.shot(history.entries[9].id))
+        history.setFolder(folder)
+        XCTAssertEqual(files(), 10)
+        history.clear()
+        XCTAssertEqual(files(), 0)
+    }
+
+    func testLinks() {
+        XCTAssertEqual(RecognizedText.link(in: "Mehr auf https://example.com/a?b=1 lesen")?.absoluteString, "https://example.com/a?b=1")
+        XCTAssertEqual(RecognizedText.link(in: "Mail an info@example.com")?.scheme, "mailto")
+        XCTAssertNil(RecognizedText.link(in: "file:///etc/passwd"))
+        XCTAssertNil(RecognizedText.link(in: "Grüße aus der Straße 42"))
+    }
+
+    func testTranslationDirection() {
+        let german = TranslationPanel.sourceLanguage(of: "Der schnelle braune Fuchs springt über den faulen Hund")
+        let english = TranslationPanel.sourceLanguage(of: "The quick brown fox jumps over the lazy dog")
+        XCTAssertEqual([german, english], ["de", "en"])
+        XCTAssertEqual([german, english, nil].map(TranslationPanel.defaultTarget), ["en", "de", "de"])
+    }
+
+    func testCropRepeatsAreaOnItsScreen() throws {
+        let context = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let screen = CGRect(x: 1000, y: -50, width: 100, height: 50)
+        let shot = try XCTUnwrap(CapturedScreen.crop(context.makeImage()!, screenFrame: screen, to: CGRect(x: 1080, y: -40, width: 40, height: 20)))
+        XCTAssertEqual([shot.image.width, shot.image.height], [40, 40])
+        XCTAssertEqual(shot.frame, CGRect(x: 1080, y: -40, width: 20, height: 20))
+        XCTAssertNil(CapturedScreen.crop(context.makeImage()!, screenFrame: screen, to: CGRect(x: 0, y: 0, width: 10, height: 10)))
     }
 
     func testWindowsAreMappedToTheirScreen() {

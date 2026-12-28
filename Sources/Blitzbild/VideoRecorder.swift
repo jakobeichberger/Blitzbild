@@ -23,7 +23,7 @@ final class VideoRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate
     }
 
     /// `frame` in Cocoa-Koordinaten auf `screen`.
-    func start(frame: CGRect, screen: NSScreen, systemAudio: Bool, microphone: Bool) async throws {
+    func start(frame: CGRect, screen: NSScreen, systemAudio: Bool, microphone: Bool, clicks: Bool = false) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw ScreenCapture.NoDisplay() }
         let config = SCStreamConfiguration()
@@ -34,6 +34,7 @@ final class VideoRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate
         config.height = max(2, Int(frame.height * screen.backingScaleFactor) / 2 * 2)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.showsCursor = true
+        config.showMouseClicks = clicks
         config.capturesAudio = systemAudio
         config.captureMicrophone = microphone
 
@@ -47,7 +48,7 @@ final class VideoRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate
         self.stream = stream
         try await stream.startCapture()
         startDate = Date()
-        showBorder(around: frame)
+        border = AreaBorder.show(around: frame, color: .systemRed)
     }
 
     func stop() {
@@ -80,25 +81,5 @@ final class VideoRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate
             try? await Task.sleep(for: .seconds(2))
             finish(error)
         }
-    }
-
-    private func showBorder(around frame: CGRect) {
-        let panel = NSPanel(contentRect: frame.insetBy(dx: -3, dy: -3), styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-        panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
-        panel.level = .statusBar
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let view = NSView()
-        view.wantsLayer = true
-        view.layer?.borderWidth = 2
-        view.layer?.borderColor = NSColor.systemRed.cgColor
-        panel.contentView = view
-        panel.orderFrontRegardless()
-        border = panel
     }
 }

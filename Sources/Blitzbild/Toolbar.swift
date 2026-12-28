@@ -80,3 +80,30 @@ final class ToolbarButton: NSButton {
         }
     }
 }
+
+/// Zeigt den vollständigen Inhalt eines Links oder Codes, bevor etwas geöffnet oder kopiert wird.
+final class LinkBar: NSView {
+    init(text: String, buttons: [ToolbarButton]) {
+        let label = NSTextField(labelWithString: text.replacingOccurrences(of: "\n", with: " "))
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .white
+        label.lineBreakMode = .byTruncatingMiddle
+        label.toolTip = text
+        let labelSize = CGSize(width: min(ceil(label.intrinsicContentSize.width) + 4, 380), height: ceil(label.intrinsicContentSize.height))
+        let bar = Toolbar(buttons: buttons, vertical: false)
+        super.init(frame: CGRect(x: 0, y: 0, width: labelSize.width + 18 + bar.frame.width, height: bar.frame.height))
+        wantsLayer = true
+        layer?.backgroundColor = bar.layer?.backgroundColor
+        layer?.cornerRadius = 9
+        bar.layer?.backgroundColor = nil
+        bar.layer?.borderWidth = 0
+        label.frame = CGRect(x: 12, y: (bar.frame.height - labelSize.height) / 2, width: labelSize.width, height: labelSize.height)
+        bar.setFrameOrigin(CGPoint(x: labelSize.width + 18, y: 0))
+        addSubview(label)
+        addSubview(bar)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+}

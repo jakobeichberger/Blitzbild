@@ -6,6 +6,17 @@ struct CapturedScreen {
     let image: CGImage
     /// Sichtbare Fenster von vorn nach hinten, Ursprung oben links auf diesem Bildschirm.
     var windows: [CGRect] = []
+
+    /// Schneidet einen Bereich in Cocoa-Koordinaten aus, begrenzt auf diesen Bildschirm.
+    func crop(_ frame: CGRect) -> Shot? { Self.crop(image, screenFrame: screen.frame, to: frame) }
+
+    static func crop(_ image: CGImage, screenFrame: CGRect, to frame: CGRect) -> Shot? {
+        let visible = frame.intersection(screenFrame), scale = CGFloat(image.width) / screenFrame.width
+        guard !visible.isEmpty else { return nil }
+        let pixels = CGRect(x: (visible.minX - screenFrame.minX) * scale, y: (screenFrame.maxY - visible.maxY) * scale,
+                            width: visible.width * scale, height: visible.height * scale).integral
+        return image.cropping(to: pixels).map { Shot(image: $0, scale: scale, frame: visible) }
+    }
 }
 
 extension NSScreen {

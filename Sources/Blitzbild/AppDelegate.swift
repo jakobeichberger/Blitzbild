@@ -9,16 +9,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         static let customShortcut = "customShortcut"
         static let systemAudio = "videoSystemAudio"
         static let microphone = "videoMicrophone"
+        static let clicks = "videoClicks"
+        static let repeatShortcut = "repeatShortcut"
+        static let lastFrame = "lastFrame"
+        static let lastVideo = "lastVideo"
+        static let storesHistory = "storesHistory"
     }
 
     private let defaults = UserDefaults.standard
     private var statusItem: NSStatusItem!
     private let hotKey = HotKey()
-    private let history = History()
+    private let repeatHotKey = HotKey(id: 2)
+    private lazy var history = History(folder: defaults.bool(forKey: Key.storesHistory) ? History.defaultFolder : nil)
     private var overlay: OverlayController?
     private var isCapturing = false
     private var recorder: VideoRecorder?
     private var recordingTimer: Timer?
+    private var scrollCapture: ScrollCapture?
+    private var countdown: Timer?
+    private var countdownSeconds = 0
     private var isTerminating = false
 
     private var customShortcut: Shortcut? { Shortcut(dictionary: defaults.dictionary(forKey: Key.customShortcut)) }
@@ -28,7 +37,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return id == "custom" ? customShortcut : Shortcut.all.first { $0.id == id }
     }
 
+    /// Leeres Wörterbuch bedeutet: kein Kürzel.
+    private var repeatShortcut: Shortcut? {
+        guard let stored = defaults.dictionary(forKey: Key.repeatShortcut) else { return .repeatDefault }
+        return Shortcut(dictionary: stored)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        defaults.register(defaults: [Key.clicks: true, Key.storesHistory: true])
+        NSApp.mainMenu = makeMainMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.autosaveName = "Blitzbild"
         if let button = statusItem.button {
@@ -39,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         updateStatusItem()
         hotKey.onPress = { [weak self] in MainActor.assumeIsolated { self?.captureArea() } }
+        repeatHotKey.onPress = { [weak self] in MainActor.assumeIsolated { self?.repeatLastArea() } }
         registerShortcut()
         Sharing.cleanUp()
         TextRecognition.warmUp()
@@ -65,6 +83,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             button.title = String(format: " %d:%02d", seconds / 60, seconds % 60)
             button.toolTip = "Klick: Videoaufnahme beenden"
+        } else if scrollCapture != nil {
+            button.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Scrollaufnahme fertigstellen")
+            button.contentTintColor = .controlAccentColor
+            button.title = ""
+            button.toolTip = "Klick: Scrollaufnahme fertigstellen"
+        } else if countdown != nil {
+            button.image = NSImage(systemSymbolName: "timer", accessibilityDescription: "Aufnahme in \(countdownSeconds) Sekunden")
+            button.contentTintColor = nil
+            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.title = " \(countdownSeconds)"
+            button.toolTip = "Klick: abbrechen"
         } else {
             button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Blitzbild")
             button.contentTintColor = nil
@@ -99,6 +128,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return parent
     }
 
+    /// Unsichtbar, sorgt aber in den Fenstern für ⌘W, ⌘C, ⌘V und Co.
+    private func makeMainMenu() -> NSMenu {
+        let file = NSMenu(title: "Ablage"), edit = NSMenu(title: "Bearbeiten"), main = NSMenu()
+        file.addItem(withTitle: "Schließen", action: #selector(NSWindow.performClose), keyEquivalent: "w")
+        edit.addItem(withTitle: "Widerrufen", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Ausschneiden", action: #selector(NSText.cut), keyEquivalent: "x")
+        edit.addItem(withTitle: "Kopieren", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Einsetzen", action: #selector(NSText.paste), keyEquivalent: "v")
+        edit.addItem(withTitle: "Alles auswählen", action: #selector(NSText.selectAll), keyEquivalent: "a")
+        for menu in [NSMenu(title: "Blitzbild"), file, edit] {
+            main.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
+        }
+        return main
+    }
+
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         if recorder != nil {
@@ -107,11 +151,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(item("Bereich aufnehmen" + (shortcut.map { "  (\($0.title.prefix { $0 != " " }))" } ?? ""),
                               #selector(captureArea), symbol: "camera.viewfinder"))
             menu.addItem(item("Ganzen Bildschirm kopieren", #selector(copyFullScreen), symbol: "display"))
+            let again = item("Letzten Bereich erneut kopieren" + (repeatShortcut.map { "  (\($0.title))" } ?? ""),
+                             #selector(repeatLastArea), symbol: "arrow.clockwise")
+            if lastFrame == nil { again.action = nil }
+            menu.addItem(again)
+            menu.addItem(submenu("Mit Verzögerung", [3, 5, 10].map { seconds in
+                let entry = item("\(seconds) Sekunden", #selector(startCountdown))
+                entry.tag = seconds
+                return entry
+            }))
+            menu.addItem(item("Scrollend aufnehmen", #selector(captureScrolling), symbol: "arrow.up.and.down.text.horizontal"))
             menu.addItem(item("Text erkennen", #selector(captureText), symbol: "text.viewfinder"))
+            menu.addItem(item("Text übersetzen", #selector(captureTranslation), symbol: "translate"))
             menu.addItem(item("Video aufnehmen", #selector(captureVideo), symbol: "record.circle"))
         }
         menu.addItem(.separator())
         menu.addItem(submenu("Verlauf", historyItems()))
+        menu.addItem(item("Verlauf durchsuchen …", #selector(searchHistory), symbol: "magnifyingglass"))
+        if lastVideo != nil { menu.addItem(item("Letztes Video bearbeiten …", #selector(editLastVideo), symbol: "scissors")) }
         if !PinPanel.isEmpty { menu.addItem(item("Alle angepinnten schließen", #selector(closePins))) }
         menu.addItem(item("Ordner öffnen", #selector(openFolder)))
         menu.addItem(.separator())
@@ -125,11 +182,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         none.representedObject = "none"
         shortcuts += [none, .separator(), item("Eigenes festlegen …", #selector(recordShortcut))]
         menu.addItem(submenu("Tastenkürzel", shortcuts))
-        menu.addItem(submenu("Ton im Video", [
+        let again = repeatShortcut
+        menu.addItem(submenu("Kürzel für letzten Bereich", [
+            item(Shortcut.repeatDefault.title, #selector(resetRepeatShortcut), checked: again == .repeatDefault),
+        ] + (again.map { $0 == .repeatDefault ? [] : [item($0.title, #selector(recordRepeatShortcut), checked: true)] } ?? []) + [
+            item("Keines", #selector(removeRepeatShortcut), checked: again == nil),
+            .separator(), item("Eigenes festlegen …", #selector(recordRepeatShortcut)),
+        ]))
+        menu.addItem(submenu("Video", [
+            item("Mausklicks zeigen", #selector(toggleClicks), checked: defaults.bool(forKey: Key.clicks)),
             item("Ton des Macs", #selector(toggleSystemAudio), checked: defaults.bool(forKey: Key.systemAudio)),
             item("Mikrofon", #selector(toggleMicrophone), checked: defaults.bool(forKey: Key.microphone)),
         ]))
-        menu.addItem(item("Erkannten Text hervorheben", #selector(toggleHighlight), checked: OverlayView.highlightsText))
+        menu.addItem(item("Text und Codes hervorheben", #selector(toggleHighlight), checked: OverlayView.highlightsText))
+        menu.addItem(item("Verlauf dauerhaft speichern", #selector(toggleHistoryStorage), checked: history.folder != nil))
         menu.addItem(item("Speicherort ändern …", #selector(chooseFolder)))
         menu.addItem(item("Bei der Anmeldung starten", #selector(toggleLoginItem),
                           checked: SMAppService.mainApp.status == .enabled))
@@ -142,14 +208,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !history.entries.isEmpty else {
             return [NSMenuItem(title: "Noch keine Screenshots", action: nil, keyEquivalent: "")]
         }
-        var items: [NSMenuItem] = history.entries.flatMap { entry -> [NSMenuItem] in
+        var items: [NSMenuItem] = history.entries.prefix(History.menuLimit).flatMap { entry -> [NSMenuItem] in
             let time = entry.date.formatted(date: .omitted, time: .shortened)
             let copy = item("\(time) kopieren", #selector(copyFromHistory))
             let pin = item("\(time) anpinnen", #selector(pinFromHistory))
             pin.isAlternate = true
             pin.keyEquivalentModifierMask = .option
             for item in [copy, pin] {
-                item.image = entry.thumbnail
+                item.image = history.menuImage(entry)
                 item.representedObject = entry.id
             }
             return [copy, pin]
@@ -159,12 +225,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func historyShot(_ sender: NSMenuItem) -> Shot? {
-        history.entries.first { $0.id == sender.representedObject as? UUID }?.shot
+        (sender.representedObject as? UUID).flatMap { history.shot($0) }
     }
 
     @objc private func copyFromHistory(_ sender: NSMenuItem) { historyShot(sender).map { perform(.copy, $0) } }
     @objc private func pinFromHistory(_ sender: NSMenuItem) { historyShot(sender).map { perform(.pin, $0) } }
-    @objc private func clearHistory() { history.clear() }
+    @objc private func clearHistory() {
+        if history.folder == nil || confirm("Verlauf leeren?", "Alle \(history.entries.count) gespeicherten Screenshots des Verlaufs werden gelöscht. Selbst gesicherte Dateien bleiben.", "Leeren") {
+            history.clear()
+        }
+    }
+
+    @objc private func searchHistory() { HistoryPanel.show(history) { [weak self] in self?.perform($0, $1) } }
+
+    @objc private func toggleHistoryStorage() {
+        if history.folder == nil {
+            history.setFolder(History.defaultFolder)
+        } else if confirm("Verlauf nicht mehr speichern?", "Der gespeicherte Verlauf wird gelöscht. Die letzten zehn Screenshots bleiben bis zum Beenden verfügbar.", "Löschen") {
+            history.setFolder(nil)
+        } else { return }
+        defaults.set(history.folder != nil, forKey: Key.storesHistory)
+    }
+
+    private func confirm(_ title: String, _ text: String, _ action: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: action).hasDestructiveAction = true
+        alert.addButton(withTitle: "Abbrechen")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private var lastVideo: URL? {
+        defaults.string(forKey: Key.lastVideo).map { URL(fileURLWithPath: $0) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+
+    @objc private func editLastVideo() { lastVideo.map(VideoEditor.show) }
+    @objc private func toggleClicks() { defaults.set(!defaults.bool(forKey: Key.clicks), forKey: Key.clicks) }
+
+    @objc private func resetRepeatShortcut() {
+        defaults.removeObject(forKey: Key.repeatShortcut)
+        registerShortcut()
+    }
+
+    @objc private func removeRepeatShortcut() {
+        defaults.set([String: Any](), forKey: Key.repeatShortcut)
+        registerShortcut()
+    }
+
+    @objc private func recordRepeatShortcut() {
+        hotKey.register(nil)
+        repeatHotKey.register(nil)
+        if let new = ShortcutRecorder.run() { defaults.set(new.dictionary, forKey: Key.repeatShortcut) }
+        registerShortcut()
+    }
     @objc private func closePins() { PinPanel.closeAll() }
     @objc private func quit() { NSApp.terminate(nil) }
 
@@ -191,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func recordShortcut() {
         hotKey.register(nil) // Sonst löst das bisherige Kürzel beim Drücken aus.
+        repeatHotKey.register(nil)
         if let new = ShortcutRecorder.run() {
             defaults.set(new.dictionary, forKey: Key.customShortcut)
             defaults.set(new.id, forKey: Key.shortcut)
@@ -199,7 +315,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func registerShortcut() {
-        if !hotKey.register(shortcut) { Toast.show("Das Tastenkürzel ist bereits belegt") }
+        // Erst beide freigeben, falls die Kürzel getauscht wurden.
+        hotKey.register(nil)
+        repeatHotKey.register(nil)
+        let isFree = hotKey.register(shortcut)
+        if !repeatHotKey.register(repeatShortcut) || !isFree { Toast.show("Das Tastenkürzel ist bereits belegt") }
     }
 
     @objc private func toggleHighlight() { defaults.set(!OverlayView.highlightsText, forKey: OverlayView.highlightKey) }
@@ -228,7 +348,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Aufnahme
 
-    @objc private func captureArea() { recorder == nil ? selectArea() : stopRecording() }
+    @objc private func captureArea() {
+        if recorder != nil {
+            stopRecording()
+        } else if let scrollCapture {
+            scrollCapture.finish()
+        } else if countdown != nil {
+            stopCountdown()
+        } else {
+            selectArea()
+        }
+    }
+
+    @objc private func captureScrolling() { selectArea(then: .scroll) }
+    @objc private func captureTranslation() { selectArea(then: .translate) }
+
+    /// Zählt in der Menüleiste herunter, damit man vorher etwa ein Menü öffnen kann.
+    @objc private func startCountdown(_ sender: NSMenuItem) {
+        stopCountdown()
+        countdownSeconds = sender.tag
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.countdownSeconds -= 1
+                if self.countdownSeconds > 0 { return self.updateStatusItem() }
+                self.stopCountdown()
+                self.selectArea()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        countdown = timer
+        updateStatusItem()
+    }
+
+    private func stopCountdown() {
+        countdown?.invalidate()
+        countdown = nil
+        updateStatusItem()
+    }
+
+    private var lastFrame: CGRect? {
+        defaults.string(forKey: Key.lastFrame).map(NSRectFromString).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Kopiert denselben Ausschnitt noch einmal, ohne Auswahl.
+    @objc private func repeatLastArea() {
+        guard let frame = lastFrame else { return Toast.show("Noch kein Bereich aufgenommen") }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }) else {
+            return Toast.show("Der letzte Bereich liegt auf keinem Bildschirm")
+        }
+        // Kurz warten, bis das Menü ausgeblendet ist.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.capture([screen]) { captures in
+                guard let shot = captures.first?.crop(frame) else { return }
+                self?.deliver(.copy, shot)
+            }
+        }
+    }
     @objc private func captureText() { selectArea(then: .text) }
     @objc private func captureVideo() { selectArea(then: .record) }
 
@@ -255,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func capture(_ screens: [NSScreen], then handle: @escaping @MainActor ([CapturedScreen]) -> Void) {
-        guard overlay == nil, !isCapturing else { return }
+        guard overlay == nil, !isCapturing, scrollCapture == nil else { return }
         guard CGPreflightScreenCaptureAccess() else { return requestPermission() }
         isCapturing = true
         TextRecognition.warmUp() // Falls macOS das Modell inzwischen entladen hat.
@@ -271,10 +447,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Neue Aufnahme: ausführen und im Verlauf merken.
     private func deliver(_ action: OverlayAction, _ shot: Shot) {
+        defaults.set(NSStringFromRect(shot.frame), forKey: Key.lastFrame)
         perform(action, shot)
         switch action {
-        case .record, .text, .line: break
-        default: history.add(shot)
+        case .record, .scroll, .text, .translate, .line, .open: break
+        default: remember(shot)
+        }
+    }
+
+    private func remember(_ shot: Shot) {
+        guard let id = history.add(shot) else { return }
+        Task {
+            // Der Text macht den Verlauf durchsuchbar.
+            if let text = try? await (shot.recognizedText ?? TextRecognition.start(shot.image, forArchive: true)).value.text { history.setText(text, for: id) }
         }
     }
 
@@ -292,8 +477,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PinPanel.show(shot) { [weak self] in self?.perform($0, $1) }
         case .line(let text):
             Toast.show(Output.copy(text) ? "Zeile kopiert (\(text.count) Zeichen)" : "Kopieren fehlgeschlagen")
+        case .open(let url):
+            NSWorkspace.shared.open(url)
         case .text:
-            Task { await recognizeText(in: shot) }
+            Task { await recognizeText(in: shot) { Toast.show(Output.copy($0) ? "Text kopiert (\($0.count) Zeichen)" : "Kopieren fehlgeschlagen") } }
+        case .translate:
+            Task { await recognizeText(in: shot) { TranslationPanel.show($0) } }
+        case .scroll:
+            startScrolling(shot.frame)
         case .claude:
             Sharing.sendToClaude(shot) { [weak self] in self?.showError("Claude konnte den Screenshot nicht öffnen", $0) }
         case .search:
@@ -312,7 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func recognizeText(in shot: Shot) async {
+    private func recognizeText(in shot: Shot, then handle: (String) -> Void) async {
         do {
             // Meist liegt der Text schon bereit; der Hinweis erscheint nur, wenn es doch dauert.
             let hint = Task {
@@ -324,7 +515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hint.cancel()
             // Ohne Treffer bleibt die Zwischenablage, wie sie war.
             if text.isEmpty { return Toast.show("Kein Text gefunden") }
-            Toast.show(Output.copy(text) ? "Text kopiert (\(text.count) Zeichen)" : "Kopieren fehlgeschlagen")
+            Toast.hide()
+            handle(text)
         } catch {
             showError("Der Text konnte nicht erkannt werden", error)
         }
@@ -332,6 +524,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showSaved(_ message: String, _ url: URL) {
         Toast.show("\(message) – klicken zum Anzeigen", duration: 4) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
+    private func startScrolling(_ frame: CGRect) {
+        guard scrollCapture == nil, recorder == nil, let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) })
+        else { return }
+        let capture = ScrollCapture(frame: frame, screen: screen) { [weak self] result in
+            guard let self else { return }
+            scrollCapture = nil
+            updateStatusItem()
+            switch result {
+            case .failure(let error): showError("Die Scrollaufnahme ist fehlgeschlagen", error)
+            case .success(let image):
+                guard let image else { return }
+                let shot = Shot(image: image, scale: screen.backingScaleFactor, frame: frame)
+                guard Output.copy(shot) else { return Toast.show("Kopieren fehlgeschlagen") }
+                remember(shot)
+                Toast.show("Kopiert (\(image.width) × \(image.height)) – klicken zum Speichern", duration: 6) { [weak self] in self?.perform(.save, shot) }
+            }
+        }
+        scrollCapture = capture
+        updateStatusItem()
+        capture.start()
     }
 
     // MARK: Video
@@ -343,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let new = VideoRecorder(url: try Output.newFile("Video", "mp4")) { [weak self] in self?.recordingFinished($0) }
             recorder = new
             try await new.start(frame: frame, screen: screen, systemAudio: defaults.bool(forKey: Key.systemAudio),
-                                microphone: defaults.bool(forKey: Key.microphone))
+                                microphone: defaults.bool(forKey: Key.microphone), clicks: defaults.bool(forKey: Key.clicks))
             guard recorder === new else { return }
             updateStatusItem()
             recordingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -364,7 +578,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusItem()
         if isTerminating { return NSApp.reply(toApplicationShouldTerminate: true) }
         switch result {
-        case .success(let url): showSaved("Video gespeichert", url)
+        case .success(let url):
+            defaults.set(url.path, forKey: Key.lastVideo)
+            Toast.show("Video gespeichert – klicken zum Kürzen oder als GIF", duration: 6) { VideoEditor.show(url) }
         case .failure(let error): showError("Die Videoaufnahme ist fehlgeschlagen", error)
         }
     }

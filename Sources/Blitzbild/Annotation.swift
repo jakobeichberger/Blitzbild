@@ -47,6 +47,49 @@ struct Annotation {
         return CGRect(corner: a, opposite: b)
     }
 
+    /// Umriss der Zeichnung für die Markierung beim Bearbeiten.
+    var bounds: CGRect {
+        guard let first = points.first else { return .null }
+        switch tool {
+        case .text:
+            return CGRect(origin: first, size: (text as NSString).size(withAttributes: [.font: Self.font(for: width)]))
+        case .step:
+            let radius = 9 + width * 1.5
+            return CGRect(x: first.x - radius, y: first.y - radius, width: 2 * radius, height: 2 * radius)
+        case .pixelate:
+            return rect
+        default:
+            let box = points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+            let margin = tool == .marker ? width * 2.5 : tool == .arrow ? 4 + width * 1.5 : width / 2
+            return box.insetBy(dx: -margin, dy: -margin)
+        }
+    }
+
+    /// Liegt der Punkt auf der Zeichnung? Beim Rechteck zählt nur der Rahmen.
+    func contains(_ p: CGPoint) -> Bool {
+        let path: [CGPoint]
+        switch tool {
+        case .text, .step, .pixelate: return bounds.contains(p)
+        case .rectangle:
+            let r = rect
+            path = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY),
+                    CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.minX, y: r.minY)]
+        default: path = points.count == 1 ? points + points : points
+        }
+        let reach = (tool == .marker ? width * 2.5 : width / 2) + 5
+        return zip(path, path.dropFirst()).contains { a, b in
+            let dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy
+            let t = length == 0 ? 0 : min(max(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0), 1)
+            return hypot(p.x - a.x - t * dx, p.y - a.y - t * dy) <= reach
+        }
+    }
+
+    func moved(dx: CGFloat, dy: CGFloat) -> Annotation {
+        var copy = self
+        copy.points = points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+        return copy
+    }
+
     /// Zeichnet in den aktuellen, gespiegelten (flipped) Grafikkontext.
     func draw(over image: CGImage, scale: CGFloat) {
         guard let first = points.first, let last = points.last,

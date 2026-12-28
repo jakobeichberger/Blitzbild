@@ -9,7 +9,17 @@ struct RecognizedText: Sendable {
     }
 
     var lines: [Line]
-    var text: String { lines.map(\.text).joined(separator: "\n") }
+    /// Inhalte von QR- und anderen Codes.
+    var codes: [Line] = []
+    /// Ohne lesbaren Text zählt der Inhalt der Codes.
+    var text: String { (lines.isEmpty ? codes : lines).map(\.text).joined(separator: "\n") }
+
+    /// Erste Webadresse oder E-Mail-Adresse. Andere Schemata werden nie geöffnet, nur kopiert.
+    static func link(in text: String) -> URL? {
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        return detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)).lazy.compactMap(\.url)
+            .first { ["http", "https", "mailto"].contains($0.scheme?.lowercased()) }
+    }
 }
 
 /// Liest Text lokal auf dem Gerät. Läuft im Hintergrund, eine Erkennung nach der anderen.
@@ -22,14 +32,23 @@ enum TextRecognition {
     private static let largeText: CGFloat = 60
 
     private static let queue = DispatchQueue(label: "tech.eichberger.blitzbild.text", qos: .userInitiated)
+    /// Für den Verlauf, damit ein langes Bild die nächste Auswahl nicht aufhält.
+    private static let archiveQueue = DispatchQueue(label: "tech.eichberger.blitzbild.archive", qos: .utility)
 
     /// Startet die Erkennung sofort; das Ergebnis hat eine Zeile je erkannter Textzeile.
-    static func start(_ image: CGImage) -> Task<RecognizedText, Error> {
+    static func start(_ image: CGImage, forArchive: Bool = false) -> Task<RecognizedText, Error> {
         Task.detached(priority: .userInitiated) {
             let state = Cancellation()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    queue.async { continuation.resume(with: Result { try read(image, state) }) }
+                    (forArchive ? archiveQueue : queue).async {
+                        continuation.resume(with: Result {
+                            let codes = try codes(in: image, state)
+                            var result = try read(image, state)
+                            result.codes = codes
+                            return result
+                        })
+                    }
                 }
             } onCancel: { state.cancel() }
         }
@@ -81,6 +100,19 @@ enum TextRecognition {
         var rect: CGRect
         /// Bei Zeilen über mehrere Kacheln der Teil in den Kacheln davor.
         var earlier = CGRect.null
+    }
+
+    private static func codes(in image: CGImage, _ state: Cancellation) throws -> [RecognizedText.Line] {
+        let request = VNDetectBarcodesRequest()
+        try state.begin(request)
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        return (request.results ?? []).compactMap { code in
+            guard let text = code.payloadStringValue, !text.isEmpty else { return nil }
+            let box = code.boundingBox
+            return .init(text: text, rect: CGRect(x: box.minX * width, y: (1 - box.maxY) * height,
+                                                  width: box.width * width, height: box.height * height))
+        }
     }
 
     /// Zeilen aus Wörtern mit ihrer Lage im Bild (Pixel, Ursprung oben links).
