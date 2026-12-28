@@ -17,8 +17,38 @@ final class FeatureTests: XCTestCase {
     }
 
     func testRecognizesGermanText() async throws {
-        let text = try await TextRecognition.recognize(in: textShot("Grüße aus der Straße 42").image)
+        let text = try await TextRecognition.start(textShot("Grüße aus der Straße 42").image).value
         XCTAssertEqual(text, "Grüße aus der Straße 42")
+    }
+
+    /// Kleine Schrift auf einem ganzen 5K-Bildschirm, mit Zeilen über mehrere Kacheln und einer großen Überschrift.
+    func testRecognizesSmallTextOnLargeScreen() async throws {
+        let context = CGContext(data: nil, width: 5120, height: 2880, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor.white.setFill()
+        CGRect(x: 0, y: 0, width: 5120, height: 2880).fill()
+        let sentence = "Der schnelle braune Fuchs springt über den faulen Hund und läuft danach durch den Wald nach Hause"
+        let long = Array(repeating: sentence, count: 3).joined(separator: " und ")
+        ("Große Überschrift" as NSString).draw(at: CGPoint(x: 700, y: 2600), withAttributes: [.font: NSFont.systemFont(ofSize: 180)])
+        for row in 0..<50 {
+            (long as NSString).draw(at: CGPoint(x: 60, y: 50 + row * 48), withAttributes: [.font: NSFont.systemFont(ofSize: 24)])
+        }
+        let start = Date()
+        let lines = try await TextRecognition.start(context.makeImage()!).value.split(separator: "\n").map(String.init)
+        print("5K:", Date().timeIntervalSince(start), "s,", lines.count, "Zeilen")
+        XCTAssertEqual(lines.first, "Große Überschrift")
+        XCTAssertEqual(lines.count, 51)
+        let exact = lines.filter { $0 == long }.count
+        XCTAssertGreaterThanOrEqual(exact, 47, lines.first { $0 != long && $0 != lines[0] } ?? "")
+    }
+
+    func testCancelledRecognitionStops() async {
+        let task = TextRecognition.start(textShot("Abbruch").image)
+        task.cancel()
+        let result = await task.result
+        if case .success = result { XCTFail("Abgebrochene Erkennung lieferte ein Ergebnis") }
     }
 
     func testHistoryKeepsNewestTenAndRestoresPixels() throws {

@@ -34,8 +34,10 @@ final class OverlayView: NSView, NSTextViewDelegate {
     var onAction: (OverlayAction) -> Void = { _ in }
     var onSelectionStarted: () -> Void = {}
 
-    private(set) var selection: CGRect?
-    private var annotations: [Annotation] = []
+    private(set) var selection: CGRect? { didSet { if selection != oldValue { discardText() } } }
+    private var annotations: [Annotation] = [] { didSet { discardText() } }
+    /// Im Hintergrund erkannter Text zum aktuellen Stand von Auswahl und Zeichnungen.
+    private(set) var recognizedText: Task<String, Error>?
     private var redoStack: [Annotation] = []
     private var current: Annotation?
     private var tool: Tool?
@@ -75,6 +77,17 @@ final class OverlayView: NSView, NSTextViewDelegate {
         commitText()
         guard let selection else { return nil }
         return Renderer.render(image: image, scale: scale, selection: selection, annotations: annotations)
+    }
+
+    private func discardText() {
+        recognizedText?.cancel()
+        recognizedText = nil
+    }
+
+    /// Liest den Text schon vorab, damit er bei ⌘T bereitliegt. Verpixeltes bleibt dabei unlesbar.
+    private func prepareText() {
+        guard recognizedText == nil, instantAction == nil, textEditor == nil, selection != nil, let image = render() else { return }
+        recognizedText = TextRecognition.start(image)
     }
 
     func clearSelection() {
@@ -422,8 +435,10 @@ final class OverlayView: NSView, NSTextViewDelegate {
                 onAction(instantAction)
             } else if event.modifierFlags.contains(.option) {
                 onAction(.copy)
+                return
             }
         }
+        prepareText()
     }
 
     /// Umschalttaste: Quadrat bzw. Linien in 45°-Schritten.
@@ -527,11 +542,13 @@ final class OverlayView: NSView, NSTextViewDelegate {
         commitText()
         if let last = annotations.popLast() { redoStack.append(last) }
         refresh()
+        prepareText()
     }
 
     private func redo() {
         if let last = redoStack.popLast() { annotations.append(last) }
         refresh()
+        prepareText()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -560,7 +577,7 @@ final class OverlayView: NSView, NSTextViewDelegate {
             onSelectionStarted()
             selection = bounds
             refresh()
-            if let instantAction { onAction(instantAction) }
+            if let instantAction { onAction(instantAction) } else { prepareText() }
         case "z": flags.contains(.shift) ? redo() : undo()
         default: return false
         }
@@ -592,5 +609,6 @@ final class OverlayView: NSView, NSTextViewDelegate {
             move(r, dx: step.0, dy: step.1)
         }
         refresh()
+        if !event.isARepeat { prepareText() }
     }
 }

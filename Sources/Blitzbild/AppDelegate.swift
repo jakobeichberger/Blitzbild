@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey.onPress = { [weak self] in MainActor.assumeIsolated { self?.captureArea() } }
         registerShortcut()
         Sharing.cleanUp()
+        TextRecognition.warmUp()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
@@ -255,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard overlay == nil, !isCapturing else { return }
         guard CGPreflightScreenCaptureAccess() else { return requestPermission() }
         isCapturing = true
+        TextRecognition.warmUp() // Falls macOS das Modell inzwischen entladen hat.
         Task { @MainActor in
             defer { isCapturing = false }
             do {
@@ -305,8 +307,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func recognizeText(in shot: Shot) async {
         do {
-            Toast.show("Text wird erkannt …", duration: 60) // Beim ersten Mal lädt macOS erst das Sprachmodell.
-            let text = try await TextRecognition.recognize(in: shot.image)
+            // Meist liegt der Text schon bereit; der Hinweis erscheint nur, wenn es doch dauert.
+            let hint = Task {
+                try await Task.sleep(for: .milliseconds(300))
+                Toast.show("Text wird erkannt …", duration: 60)
+            }
+            defer { hint.cancel() }
+            let text = try await (shot.recognizedText ?? TextRecognition.start(shot.image)).value
+            hint.cancel()
             // Ohne Treffer bleibt die Zwischenablage, wie sie war.
             if text.isEmpty { return Toast.show("Kein Text gefunden") }
             Toast.show(Output.copy(text) ? "Text kopiert (\(text.count) Zeichen)" : "Kopieren fehlgeschlagen")

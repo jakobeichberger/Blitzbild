@@ -168,6 +168,23 @@ final class OverlayTests: XCTestCase {
         XCTAssertEqual(actions, [.cancel])
     }
 
+    func testTextIsRecognizedInBackgroundWithoutPixelatedParts() async throws {
+        drag((0, 0), (1000, 200))
+        let plain = try XCTUnwrap(view.recognizedText)
+        let text = try await plain.value
+        XCTAssertTrue(text.contains("Geheimer Testtext"), text)
+
+        try press("Verpixeln")
+        drag((12, 10), (1000, 200)) // Neben dem Eckgriff beginnen.
+        let hidden = try await XCTUnwrap(view.recognizedText).value
+        XCTAssertFalse(hidden.contains("Geheimer"), hidden)
+        command("z")
+        let restored = try await XCTUnwrap(view.recognizedText).value
+        XCTAssertEqual(restored, text)
+        view.clearSelection()
+        XCTAssertNil(view.recognizedText)
+    }
+
     func testColorIsRemembered() throws {
         drag((100, 100), (600, 500))
         try press("Farbe"); try press("Grün")

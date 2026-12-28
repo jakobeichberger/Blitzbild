@@ -66,7 +66,10 @@ final class OverlayController {
         var shot: Shot?
         if action != .cancel, let view, let window = view.window, let image = view.render(), let selection = view.selection {
             shot = Shot(image: image, scale: view.scale, frame: window.convertToScreen(view.convert(selection, to: nil)))
+            if action == .text { shot?.recognizedText = view.recognizedText }
         }
+        // Für alles andere wird der Text nicht gebraucht.
+        if action != .text { views.forEach { $0.recognizedText?.cancel() } }
         panels.forEach { $0.orderOut(nil) }
         panels = []
         NSCursor.arrow.set()
