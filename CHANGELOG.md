@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [1.6.1] – 2026-12-29
 
+### Neu
+
+- Hilfe mit Suche: im Menü unter „Hilfe“ oder mit ⌘? in den Fenstern von Blitzbild
+
 ### Verbessert
 
 - Verlauf: Bilder verschwinden auch dann nach 30 Tagen, wenn Blitzbild lange ohne neuen Screenshot läuft

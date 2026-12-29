@@ -28,6 +28,8 @@ extension NSScreen {
 }
 
 enum ScreenCapture {
+    static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+
     struct NoDisplay: LocalizedError {
         var errorDescription: String? { "Es ist gerade kein aktiver Bildschirm verfügbar." }
     }

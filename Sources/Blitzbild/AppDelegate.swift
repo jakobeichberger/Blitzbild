@@ -178,7 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Sorgt in den Fenstern für ⌘W, ⌘C, ⌘V und Co.
     private func makeMainMenu() -> NSMenu {
-        let app = NSMenu(title: "Blitzbild"), file = NSMenu(title: "Ablage"), edit = NSMenu(title: "Bearbeiten"), main = NSMenu()
+        let app = NSMenu(title: "Blitzbild"), file = NSMenu(title: "Ablage"), edit = NSMenu(title: "Bearbeiten")
+        let help = NSMenu(title: "Hilfe"), main = NSMenu()
         app.addItem(withTitle: "Über Blitzbild", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Blitzbild ausblenden", action: #selector(NSApplication.hide), keyEquivalent: "h")
@@ -189,9 +190,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Kopieren", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Einsetzen", action: #selector(NSText.paste), keyEquivalent: "v")
         edit.addItem(withTitle: "Alles auswählen", action: #selector(NSText.selectAll), keyEquivalent: "a")
-        for menu in [app, file, edit] {
+        help.addItem(withTitle: "Blitzbild-Hilfe", action: #selector(showHelp), keyEquivalent: "?").target = self
+        for menu in [app, file, edit, help] {
             main.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
         }
+        NSApp.helpMenu = help
         return main
     }
 
@@ -252,8 +255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Bei der Anmeldung starten", #selector(toggleLoginItem),
                           checked: SMAppService.mainApp.status == .enabled))
         menu.addItem(item("Im Dock anzeigen", #selector(toggleDock), checked: defaults.bool(forKey: Key.showsInDock)))
+        menu.addItem(.separator())
+        menu.addItem(item("Hilfe", #selector(showHelp), symbol: "questionmark.circle"))
         if !forDock {
-            menu.addItem(.separator())
             menu.addItem(item("Blitzbild beenden", #selector(quit)))
         }
         return menu
@@ -336,6 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerShortcut()
     }
     @objc private func closePins() { PinPanel.closeAll() }
+    @objc private func showHelp() {
+        HelpPanel.show(shortcut: shortcut.map { String($0.title.prefix { $0 != " " }) }, repeatShortcut: repeatShortcut?.title)
+    }
+
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func openFolder() {
@@ -654,7 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Später")
         NSApp.activate()
         if alert.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            NSWorkspace.shared.open(ScreenCapture.settingsURL)
         }
     }
 
