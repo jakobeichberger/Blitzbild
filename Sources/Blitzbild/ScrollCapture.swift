@@ -58,6 +58,7 @@ final class ScrollCapture {
 
         guard let stitcher = ScrollStitcher(first: try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config))
         else { throw TooSmall() }
+        var idle = 0
         while isRunning {
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             let step = await Task.detached(priority: .userInitiated) { stitcher.add(image) }.value
@@ -66,11 +67,15 @@ final class ScrollCapture {
             case .lost: label.stringValue = "Zu schnell – ein Stück zurückscrollen"
             case .unchanged: break
             }
+            idle = step == .unchanged ? idle + 1 : 0
             if stitcher.resultHeight >= ScrollStitcher.maxHeight { break }
-            try await Task.sleep(for: .milliseconds(30))
+            try await Task.sleep(for: .milliseconds(Self.pause(idle: idle)))
         }
         return stitcher.makeImage()
     }
+
+    /// Steht die Seite, wird seltener aufgenommen. Höchstens 120 ms, sonst ginge beim Losscrollen der Anschluss verloren.
+    nonisolated static func pause(idle: Int) -> Int { min(120, 30 + 10 * max(0, idle - 5)) }
 
     struct TooSmall: LocalizedError {
         var errorDescription: String? { "Der Bereich ist zu klein. Wähle mindestens 64 × 32 Pixel." }

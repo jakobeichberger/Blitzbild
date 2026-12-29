@@ -20,7 +20,12 @@ final class History: ObservableObject {
 
     @Published private(set) var entries: [Entry] = []
     private var images: [UUID: Data] = [:]
-    private var thumbnails: [UUID: NSImage] = [:]
+    /// Nur die zuletzt gezeigten; bei 200 Einträgen wären alle zusammen fast 100 MB.
+    private let thumbnails: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 40
+        return cache
+    }()
     private(set) var folder: URL?
 
     init(folder: URL? = nil) {
@@ -96,13 +101,13 @@ final class History: ObservableObject {
     }
 
     func thumbnail(_ entry: Entry) -> NSImage? {
-        if let known = thumbnails[entry.id] { return known }
+        if let known = thumbnails.object(forKey: entry.id as NSUUID) { return known }
         guard let png = png(entry), let source = CGImageSourceCreateWithData(png as CFData, nil),
               let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                                                           kCGImageSourceThumbnailMaxPixelSize: 400] as CFDictionary)
         else { return nil }
         let image = NSImage(cgImage: small, size: CGSize(width: small.width / 2, height: small.height / 2))
-        thumbnails[entry.id] = image
+        thumbnails.setObject(image, forKey: entry.id as NSUUID)
         return image
     }
 
@@ -117,8 +122,15 @@ final class History: ObservableObject {
 
     private func discard(_ id: UUID) {
         images[id] = nil
-        thumbnails[id] = nil
+        thumbnails.removeObject(forKey: id as NSUUID)
         if let file = file(id) { try? FileManager.default.removeItem(at: file) }
+    }
+
+    /// Löscht, was älter als 30 Tage ist, auch wenn die App wochenlang ohne neuen Screenshot läuft.
+    func removeExpired() {
+        let count = entries.count
+        prune()
+        if entries.count != count { save() }
     }
 
     private func prune() {
@@ -132,8 +144,12 @@ final class History: ObservableObject {
     // MARK: Dateien, nur für den eigenen Benutzer lesbar
 
     private func prepareFolder() throws {
-        guard let folder else { return }
+        guard var folder else { return }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // In einer Datensicherung blieben die Bilder länger als 30 Tage liegen.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
     }
 
     private func write(_ data: Data, to file: URL) throws {
@@ -151,9 +167,8 @@ final class History: ObservableObject {
         guard let index, let data = try? Data(contentsOf: index),
               let stored = try? JSONDecoder().decode([Entry].self, from: data) else { return }
         entries = stored.filter { file($0.id).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
-        let count = entries.count
-        prune()
-        if entries.count != count { save() }
+        removeExpired()
+        if !entries.isEmpty { try? prepareFolder() } // Ordner früherer Versionen fehlt der Ausschluss aus der Datensicherung.
     }
 }
 
