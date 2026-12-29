@@ -88,5 +88,5 @@ Bildschirmfoto,OCR,Texterkennung,Bildschirmaufnahme,GIF,Pfeil,verpixeln,QR,über
 ## 4. Vor dem Einreichen
 
 - Die Store-Version einmal über TestFlight installieren und Aufnahme, Video, Speicherort und Autostart ausprobieren.
-- Entscheiden, ob die kostenlosen Downloads auf GitHub neben der Store-Version bleiben sollen.
+- Die kostenlosen Downloads auf GitHub bleiben neben der Store-Version bestehen (entschieden am 29.12.2026).
 - Die App nutzt die Namen „Claude“ und „Google“ für zwei Knöpfe. Beanstandet Apple das, helfen neutrale Bezeichnungen.
