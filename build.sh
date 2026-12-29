@@ -14,7 +14,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/"
 cp Resources/Info.plist "$APP/Contents/"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp Resources/AppIcon.icns Resources/PrivacyInfo.xcprivacy "$APP/Contents/Resources/"
 # Ein festes Zertifikat hält die Freigabe der Bildschirmaufnahme über neue Builds hinweg.
 LOCAL="Blitzbild Lokale Signatur"
 if [ -z "${SIGN_IDENTITY:-}" ]; then

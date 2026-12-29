@@ -1,0 +1,97 @@
+name: Prüfen und veröffentlichen
+
+# Jeder Push und Pull Request wird getestet. Steht in Resources/Info.plist auf main
+# eine neue Version, entsteht daraus automatisch ein Release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is_new: ${{ steps.version.outputs.is_new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version bestimmen
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          if grep -qxF "v$version" <<< "$tags"; then is_new=false; else is_new=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "is_new=$is_new" >> "$GITHUB_OUTPUT"
+      - run: swift test
+      - name: App bauen
+        run: SIGN_IDENTITY=- ./build.sh
+
+  release:
+    name: GitHub-Release
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.test.outputs.is_new == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paket bauen
+        run: |
+          SIGN_IDENTITY=- ./build.sh
+          cd build
+          ditto -c -k --keepParent Blitzbild.app "Blitzbild-$VERSION.zip"
+          shasum -a 256 "Blitzbild-$VERSION.zip" > "Blitzbild-$VERSION.zip.sha256"
+      - name: Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v head="## [$VERSION]" 'index($0, "## [") == 1 { on = (index($0, head) == 1); next } on' CHANGELOG.md > build/notes.md
+          grep -q '[^[:space:]]' build/notes.md || { echo "CHANGELOG.md hat keinen Eintrag für $VERSION" >&2; exit 1; }
+          gh release create "v$VERSION" "build/Blitzbild-$VERSION.zip" "build/Blitzbild-$VERSION.zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Blitzbild $VERSION" --notes-file build/notes.md
+
+  appstore:
+    name: App Store Connect
+    needs: [test, release]
+    # Läuft erst, wenn die Repo-Variable APPSTORE_UPLOAD auf true steht (siehe appstore/EINREICHEN.md).
+    if: vars.APPSTORE_UPLOAD == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    environment: app-store
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: brew install xcodegen
+      - name: Bauen und hochladen
+        env:
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          (umask 077; printf '%s' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          scripts/appstore.sh upload

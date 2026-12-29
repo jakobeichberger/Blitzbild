@@ -50,6 +50,16 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(pixel(result, 80, 20), [255, 0, 0])
     }
 
+    func testFolderBookmarkSurvivesRestart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let resolved = try XCTUnwrap(Output.resolve(XCTUnwrap(Output.bookmark(folder))))
+        defer { resolved.stopAccessingSecurityScopedResource() }
+        XCTAssertEqual(resolved.resolvingSymlinksInPath().path, folder.resolvingSymlinksInPath().path)
+        XCTAssertNil(Output.resolve(Data([1, 2, 3])))
+    }
+
     func testSaveNeverOverwrites() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

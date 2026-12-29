@@ -1,0 +1,21 @@
+# Xcode-Projekt nur für den App Store, erzeugt von scripts/appstore.sh. Sonst baut SwiftPM.
+name: Blitzbild
+options:
+  deploymentTarget: { macOS: "15.0" }
+targets:
+  Blitzbild:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/Blitzbild
+      - Resources/PrivacyInfo.xcprivacy
+      - build/appstore/Assets.xcassets
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: tech.eichberger.blitzbild
+      INFOPLIST_FILE: build/appstore/Info.plist
+      GENERATE_INFOPLIST_FILE: NO
+      CODE_SIGN_ENTITLEMENTS: Resources/AppStore.entitlements
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      ENABLE_HARDENED_RUNTIME: YES
+      SWIFT_VERSION: "5"
+      ARCHS: arm64

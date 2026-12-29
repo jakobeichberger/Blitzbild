@@ -1,0 +1,32 @@
+name: Fehler melden
+description: Etwas funktioniert nicht wie erwartet
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Bitte keine Screenshots mit privaten Inhalten anhängen. Issues sind öffentlich.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Was ist passiert, und was hast du erwartet?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Schritte zum Nachstellen
+      placeholder: "1. …"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version von Blitzbild und macOS
+      placeholder: Blitzbild 1.5.0, macOS 15.6
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Woher stammt die App?
+      options: [GitHub-Release, App Store, Selbst gebaut]
