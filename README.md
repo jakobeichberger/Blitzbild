@@ -40,7 +40,7 @@ Nötig sind ein Mac mit Apple Silicon und macOS 15 oder neuer.
 
 ## Bedienung
 
-Klick auf das Symbol in der Menüleiste oder im Dock oder **⇧⌘2** startet die Auswahl. **⌥⇧⌘2** kopiert den letzten Bereich noch einmal. Ein Rechtsklick öffnet das Menü mit Verzögerung, Verlauf und Einstellungen.
+Klick auf das Symbol in der Menüleiste oder im Dock oder **⇧⌘2** startet die Auswahl. **⌥⇧⌘2** kopiert den letzten Bereich noch einmal. Ein Rechtsklick öffnet das Menü mit Verzögerung, Verlauf, Einstellungen und der durchsuchbaren Hilfe.
 
 | Eingabe | Wirkung |
 | --- | --- |
