@@ -594,7 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CGRequestScreenCaptureAccess() { return }
         let alert = NSAlert()
         alert.messageText = "Blitzbild darf den Bildschirm noch nicht aufnehmen"
-        alert.informativeText = "Aktiviere Blitzbild unter „Datenschutz & Sicherheit“ bei der Bildschirmaufnahme und starte die App danach neu."
+        alert.informativeText = "Aktiviere Blitzbild unter „Datenschutz & Sicherheit“ bei der Bildschirmaufnahme und starte die App danach neu.\n\nIst Blitzbild dort schon eingeschaltet, gehört der Eintrag zu einer älteren Version: Entferne ihn mit „–“ und erlaube die Aufnahme noch einmal."
         alert.addButton(withTitle: "Einstellungen öffnen")
         alert.addButton(withTitle: "Später")
         NSApp.activate()
