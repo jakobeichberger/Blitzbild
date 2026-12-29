@@ -17,8 +17,14 @@ struct RecognizedText: Sendable {
     /// Erste Webadresse oder E-Mail-Adresse. Andere Schemata werden nie geöffnet, nur kopiert.
     static func link(in text: String) -> URL? {
         let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        return detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)).lazy.compactMap(\.url)
-            .first { ["http", "https", "mailto"].contains($0.scheme?.lowercased()) }
+        return detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)).lazy.compactMap { match -> URL? in
+            guard let url = match.url, let range = Range(match.range, in: text) else { return nil }
+            // Bei Adressen ohne Schema ergänzt macOS vor Version 27 noch http.
+            guard url.scheme == "http", !text[range].lowercased().hasPrefix("http:") else { return url }
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            parts?.scheme = "https"
+            return parts?.url
+        }.first { ["http", "https", "mailto"].contains($0.scheme?.lowercased()) }
     }
 }
 

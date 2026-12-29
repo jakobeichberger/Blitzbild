@@ -11,6 +11,10 @@ Erste öffentliche Version.
 - Eigenes App-Icon
 - Läuft auch in der Sandbox und ist damit für den Mac App Store vorbereitet
 
+### Behoben
+
+- Erkannte Adressen ohne `https://` öffnen auch unter macOS 15 und 26 verschlüsselt
+
 ### Funktionen
 
 - Bereich, Fenster oder ganzen Bildschirm aufnehmen, auch verzögert oder scrollend
