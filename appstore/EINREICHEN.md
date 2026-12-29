@@ -83,7 +83,7 @@ Bildschirmfoto,OCR,Texterkennung,Bildschirmaufnahme,GIF,Pfeil,verpixeln,QR,über
 
 **Hinweise für die Prüfung** (Englisch, für Apple)
 
-> Blitzbild is a menu bar app without a Dock icon. After launch, click the viewfinder icon in the menu bar or press Shift-Command-2. macOS asks for Screen Recording permission; please allow it and relaunch the app. Then drag to select an area and press Command-C to copy. Right-click the icon for all other features. Screen Recording is used only to take screenshots and videos the user starts. The microphone is used only for videos and only after the user turns it on in the menu. No account is needed, and the app collects no data.
+> Blitzbild lives in the menu bar and the Dock. After launch, click the viewfinder icon in the menu bar, click the Dock icon or press Shift-Command-2. macOS asks for Screen Recording permission; please allow it and relaunch the app. Then drag to select an area and press Command-C to copy. Right-click the icon for all other features. Screen Recording is used only to take screenshots and videos the user starts. The microphone is used only for videos and only after the user turns it on in the menu. No account is needed, and the app collects no data.
 
 ## 4. Vor dem Einreichen
 

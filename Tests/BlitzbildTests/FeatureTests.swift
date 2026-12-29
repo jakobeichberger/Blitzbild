@@ -94,6 +94,15 @@ final class FeatureTests: XCTestCase {
         XCTAssertEqual(files(), 0)
     }
 
+    func testDockMenuOffersCaptureAndSettings() throws {
+        let delegate = AppDelegate()
+        let menu = try XCTUnwrap(delegate.applicationDockMenu(.shared))
+        let titles = menu.items.map(\.title)
+        XCTAssertTrue(titles.first?.hasPrefix("Bereich aufnehmen") == true, "\(titles)")
+        for title in ["Tastenkürzel", "Video", "Speicherort ändern …", "Im Dock anzeigen"] { XCTAssertTrue(titles.contains(title), title) }
+        XCTAssertFalse(titles.contains("Blitzbild beenden")) // Steht im Dock schon von macOS.
+    }
+
     func testLinks() {
         XCTAssertEqual(RecognizedText.link(in: "Mehr auf https://example.com/a?b=1 lesen")?.absoluteString, "https://example.com/a?b=1")
         XCTAssertEqual(RecognizedText.link(in: "Mehr auf www.example.com/a")?.absoluteString, "https://www.example.com/a")

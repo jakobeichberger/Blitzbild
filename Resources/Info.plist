@@ -8,13 +8,12 @@
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>de</string>
-<key>CFBundleShortVersionString</key><string>1.5.0</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>1.6.0</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>NSHumanReadableCopyright</key><string>© 2026 Jakob Eichberger</string>
-<key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Blitzbild nimmt dein Mikrofon nur auf, wenn du es für Videos einschaltest.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

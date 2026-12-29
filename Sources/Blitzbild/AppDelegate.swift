@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         static let lastFrame = "lastFrame"
         static let lastVideo = "lastVideo"
         static let storesHistory = "storesHistory"
+        static let showsInDock = "showsInDock"
     }
 
     private let defaults = UserDefaults.standard
@@ -29,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var countdown: Timer?
     private var countdownSeconds = 0
     private var isTerminating = false
+    /// Zuletzt aktives anderes Programm, das nach einem Klick im Dock wieder nach vorn kommt.
+    private var previousApp: NSRunningApplication?
 
     private var customShortcut: Shortcut? { Shortcut(dictionary: defaults.dictionary(forKey: Key.customShortcut)) }
 
@@ -43,8 +46,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return Shortcut(dictionary: stored)
     }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        defaults.register(defaults: [Key.clicks: true, Key.storesHistory: true, Key.showsInDock: true])
+        NSApp.setActivationPolicy(defaults.bool(forKey: Key.showsInDock) ? .regular : .accessory)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appDeactivated),
+                                                          name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        defaults.register(defaults: [Key.clicks: true, Key.storesHistory: true])
         NSApp.mainMenu = makeMainMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.autosaveName = "Blitzbild"
@@ -70,6 +79,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isTerminating = true
         recorder.stop()
         return .terminateLater
+    }
+
+    // MARK: Dock
+
+    @objc private func appDeactivated(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if let app, app != .current { previousApp = app }
+    }
+
+    /// Klick auf das Symbol im Dock, während die App schon läuft.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if recorder != nil || scrollCapture != nil || countdown != nil {
+            captureArea()
+            return false
+        }
+        // Der Klick macht Blitzbild aktiv. Ohne eigenes Fenster geht das zurück, sonst landet ⌘V danach im Leeren.
+        if let previousApp, !NSApp.windows.contains(where: { $0.isVisible && $0.styleMask.contains(.titled) }) {
+            NSApp.yieldActivation(to: previousApp)
+            previousApp.activate(from: .current)
+        }
+        // Kurz warten, damit das andere Programm im Bild wieder aktiv aussieht.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.captureArea() }
+        return false
+    }
+
+    /// Rechtsklick im Dock. „Beenden“ ergänzt macOS selbst.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { makeMenu(forDock: true) }
+
+    @objc private func toggleDock() {
+        let shows = !defaults.bool(forKey: Key.showsInDock)
+        defaults.set(shows, forKey: Key.showsInDock)
+        NSApp.setActivationPolicy(shows ? .regular : .accessory)
     }
 
     // MARK: Menü
@@ -128,22 +169,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return parent
     }
 
-    /// Unsichtbar, sorgt aber in den Fenstern für ⌘W, ⌘C, ⌘V und Co.
+    /// Sorgt in den Fenstern für ⌘W, ⌘C, ⌘V und Co.
     private func makeMainMenu() -> NSMenu {
-        let file = NSMenu(title: "Ablage"), edit = NSMenu(title: "Bearbeiten"), main = NSMenu()
+        let app = NSMenu(title: "Blitzbild"), file = NSMenu(title: "Ablage"), edit = NSMenu(title: "Bearbeiten"), main = NSMenu()
+        app.addItem(withTitle: "Über Blitzbild", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Blitzbild ausblenden", action: #selector(NSApplication.hide), keyEquivalent: "h")
+        app.addItem(withTitle: "Blitzbild beenden", action: #selector(NSApplication.terminate), keyEquivalent: "q")
         file.addItem(withTitle: "Schließen", action: #selector(NSWindow.performClose), keyEquivalent: "w")
         edit.addItem(withTitle: "Widerrufen", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Ausschneiden", action: #selector(NSText.cut), keyEquivalent: "x")
         edit.addItem(withTitle: "Kopieren", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Einsetzen", action: #selector(NSText.paste), keyEquivalent: "v")
         edit.addItem(withTitle: "Alles auswählen", action: #selector(NSText.selectAll), keyEquivalent: "a")
-        for menu in [NSMenu(title: "Blitzbild"), file, edit] {
+        for menu in [app, file, edit] {
             main.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
         }
         return main
     }
 
-    private func makeMenu() -> NSMenu {
+    private func makeMenu(forDock: Bool = false) -> NSMenu {
         let menu = NSMenu()
         if recorder != nil {
             menu.addItem(item("Videoaufnahme beenden", #selector(stopRecording), symbol: "stop.circle"))
@@ -199,8 +244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(item("Speicherort ändern …", #selector(chooseFolder)))
         menu.addItem(item("Bei der Anmeldung starten", #selector(toggleLoginItem),
                           checked: SMAppService.mainApp.status == .enabled))
-        menu.addItem(.separator())
-        menu.addItem(item("Blitzbild beenden", #selector(quit)))
+        menu.addItem(item("Im Dock anzeigen", #selector(toggleDock), checked: defaults.bool(forKey: Key.showsInDock)))
+        if !forDock {
+            menu.addItem(.separator())
+            menu.addItem(item("Blitzbild beenden", #selector(quit)))
+        }
         return menu
     }
 

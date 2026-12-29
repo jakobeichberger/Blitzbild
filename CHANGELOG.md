@@ -2,6 +2,12 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
 
+## [1.6.0] – 2026-12-29
+
+### Neu
+
+- Symbol im Dock: Klick startet die Auswahl, Rechtsklick zeigt das Menü mit allen Einstellungen. Unter „Im Dock anzeigen“ abschaltbar
+
 ## [1.5.0] – 2026-12-29
 
 Erste öffentliche Version.
