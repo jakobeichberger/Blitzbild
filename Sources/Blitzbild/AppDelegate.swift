@@ -71,6 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TextRecognition.warmUp()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        // Meldet macOS von selbst, auch nach dem Aufwachen; ein eigener Timer ist nicht nötig.
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.history.removeExpired()
+                Sharing.cleanUp(olderThan: 24 * 3600)
+            }
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

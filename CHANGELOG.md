@@ -8,6 +8,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 - Hilfe mit Suche: im Menü unter „Hilfe“ oder mit ⌘? in den Fenstern von Blitzbild
 
+### Verbessert
+
+- Verlauf: Bilder verschwinden auch dann nach 30 Tagen, wenn Blitzbild lange ohne neuen Screenshot läuft
+- Verlauf: Der Ordner ist von Datensicherungen wie Time Machine ausgenommen, dort blieben die Bilder sonst länger liegen
+- Verlauf: Vorschaubilder belegen weniger Arbeitsspeicher
+- Übergabedateien beim Teilen werden täglich gelöscht, nicht erst beim nächsten Start
+- Scrollende Aufnahme: weniger Prozessorlast, solange die Seite stillsteht
+
 ## [1.6.0] – 2026-12-29
 
 ### Neu

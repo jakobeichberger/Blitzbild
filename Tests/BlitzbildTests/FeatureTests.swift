@@ -94,6 +94,39 @@ final class FeatureTests: XCTestCase {
         XCTAssertEqual(files(), 0)
     }
 
+    func testHistoryExpiresWithoutNewScreenshotAndStaysOutOfBackups() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let history = History(folder: folder)
+        history.add(textShot("Bald alt"), date: Date(timeIntervalSinceNow: -30 * 24 * 3600 + 1))
+        history.add(textShot("Neu"))
+        XCTAssertEqual(history.entries.count, 2)
+        Thread.sleep(forTimeInterval: 1.1)
+        history.removeExpired()
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".png") }.count, 1)
+        // Frische URL, sonst antwortet der Zwischenspeicher der alten.
+        let values = try URL(fileURLWithPath: folder.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+    }
+
+    func testSharedFilesAreRemovedAfterADay() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, age) in [("alt.png", 25.0), ("neu.png", 1.0)] {
+            let file = folder.appendingPathComponent(name)
+            try Data([1]).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age * 3600)], ofItemAtPath: file.path)
+        }
+        Sharing.cleanUp(olderThan: 24 * 3600, in: folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["neu.png"])
+    }
+
+    func testScrollCaptureSlowsDownWhilePageStandsStill() {
+        XCTAssertEqual([0, 5, 6, 14, 1000].map { ScrollCapture.pause(idle: $0) }, [30, 30, 40, 120, 120])
+    }
+
     func testDockMenuOffersCaptureAndSettings() throws {
         let delegate = AppDelegate()
         let menu = try XCTUnwrap(delegate.applicationDockMenu(.shared))
